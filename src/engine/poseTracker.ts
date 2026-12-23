@@ -20,6 +20,9 @@ export class PoseTracker {
   private initializing: Promise<void> | null = null;
   private currentNumPoses = 2;
   private lastVideoTime = -1;
+  private lastTimestampMs = 0;
+  private updatingOptions = false;
+  private consecutiveErrors = 0;
   private ready = false;
   private errorMessage: string | null = null;
 
@@ -29,6 +32,10 @@ export class PoseTracker {
 
   public getError(): string | null {
     return this.errorMessage;
+  }
+
+  public resetVideoState(): void {
+    this.lastVideoTime = -1;
   }
 
   public async init(numPoses: 1 | 2 = 2): Promise<void> {
@@ -49,10 +56,14 @@ export class PoseTracker {
     }
   }
 
-  private async loadModel(numPoses: 1 | 2): Promise<void> {
+  private async loadModel(numPoses: 1 | 2, forceCpu = false): Promise<void> {
     this.errorMessage = null;
     if (this.landmarker) {
-      this.landmarker.close();
+      try {
+        this.landmarker.close();
+      } catch {
+        // Ignore close error
+      }
       this.landmarker = null;
     }
 
@@ -61,11 +72,11 @@ export class PoseTracker {
       const vision = await FilesetResolver.forVisionTasks(wasmRoot);
       const modelAssetPath = await this.resolveModelPath();
 
-      try {
-        this.landmarker = await PoseLandmarker.createFromOptions(vision, {
+      const createWith = (delegate: 'GPU' | 'CPU') =>
+        PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
             modelAssetPath,
-            delegate: 'GPU'
+            delegate
           },
           runningMode: 'VIDEO',
           numPoses,
@@ -73,21 +84,20 @@ export class PoseTracker {
           minPosePresenceConfidence: 0.45,
           minTrackingConfidence: 0.45
         });
-      } catch {
-        // Fallback to CPU delegate when WebGL / GPU acceleration is unavailable
-        this.landmarker = await PoseLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath,
-            delegate: 'CPU'
-          },
-          runningMode: 'VIDEO',
-          numPoses,
-          minPoseDetectionConfidence: 0.45,
-          minPosePresenceConfidence: 0.45,
-          minTrackingConfidence: 0.45
-        });
+
+      if (forceCpu) {
+        this.landmarker = await createWith('CPU');
+      } else {
+        try {
+          this.landmarker = await createWith('GPU');
+        } catch {
+          // Fallback to CPU delegate when WebGL / GPU acceleration is unavailable
+          this.landmarker = await createWith('CPU');
+        }
       }
 
+      this.consecutiveErrors = 0;
+      this.lastVideoTime = -1;
       this.ready = true;
     } catch (err) {
       this.ready = false;
@@ -109,26 +119,58 @@ export class PoseTracker {
 
   public async setMode(mode: GameMode): Promise<void> {
     const targetPoses: 1 | 2 = mode === 'solo' ? 1 : 2;
-    if (!this.landmarker) return;
+    if (!this.landmarker || !this.ready) return;
     if (this.currentNumPoses === targetPoses) return;
-    this.currentNumPoses = targetPoses;
-    await this.landmarker.setOptions({ numPoses: targetPoses });
+    this.updatingOptions = true;
+    try {
+      this.currentNumPoses = targetPoses;
+      await this.landmarker.setOptions({ numPoses: targetPoses });
+    } catch {
+      // Ignore transient setOptions errors
+    } finally {
+      this.updatingOptions = false;
+    }
   }
 
   public detect(video: HTMLVideoElement, timestampMs: number, mode: GameMode): ZonePoses | null {
-    if (!this.landmarker || !this.ready) return null;
-    if (video.readyState < 2 || video.videoWidth === 0) return null;
+    if (!this.landmarker || !this.ready || this.updatingOptions) return null;
+    if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return null;
     if (video.currentTime === this.lastVideoTime) return null;
     this.lastVideoTime = video.currentTime;
 
-    const result = this.landmarker.detectForVideo(video, timestampMs);
-    const rawPoses = (result.landmarks ?? []) as NormalizedLandmark[][];
-    return assignPosesToZones(rawPoses, mode);
+    // Guarantee strictly increasing integer timestamps required by MediaPipe VIDEO mode
+    const safeTs = Math.max(Math.floor(timestampMs), this.lastTimestampMs + 1);
+    this.lastTimestampMs = safeTs;
+
+    try {
+      const result = this.landmarker.detectForVideo(video, safeTs);
+      this.consecutiveErrors = 0;
+      const rawPoses = (result.landmarks ?? []) as NormalizedLandmark[][];
+      return assignPosesToZones(rawPoses, mode);
+    } catch {
+      this.consecutiveErrors += 1;
+      // If WebGL GPU context drops after multiple frames, recover cleanly onto CPU delegate
+      if (this.consecutiveErrors === 5 && !this.initializing) {
+        this.ready = false;
+        this.initializing = this.loadModel(this.currentNumPoses as 1 | 2, true)
+          .catch(() => {
+            // Keep video rendering even if pose tracker cannot recover
+          })
+          .finally(() => {
+            this.initializing = null;
+          });
+      }
+      return null;
+    }
   }
 
   public dispose(): void {
     if (this.landmarker) {
-      this.landmarker.close();
+      try {
+        this.landmarker.close();
+      } catch {
+        // Ignore close errors
+      }
       this.landmarker = null;
     }
     this.ready = false;

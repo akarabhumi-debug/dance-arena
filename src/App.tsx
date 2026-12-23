@@ -250,16 +250,44 @@ export const App: React.FC = () => {
     stopCameraStream();
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          facingMode: 'user'
-        },
-        audio: false
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            facingMode: 'user'
+          },
+          audio: false
+        });
+      } catch (firstErr) {
+        const firstName = firstErr instanceof DOMException ? firstErr.name : '';
+        if (firstName === 'NotAllowedError' || firstName === 'PermissionDeniedError') {
+          throw firstErr;
+        }
+        // Fallback to minimal constraints if ideal HD / facingMode fails on this camera
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: false
+        });
+      }
 
       streamRef.current = stream;
+      trackerRef.current?.resetVideoState();
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          if (streamRef.current === stream) {
+            streamRef.current = null;
+            setCameraStatus('error');
+            setCameraErrorMsg(
+              'Camera stream disconnected (another app or browser tab may have taken the camera). Click Retry to reconnect.'
+            );
+          }
+        };
+      }
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
@@ -271,6 +299,11 @@ export const App: React.FC = () => {
         setCameraStatus('denied');
         setCameraErrorMsg(
           'Camera permission was denied. Click the camera icon in your browser address bar to allow access, then retry.'
+        );
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        setCameraStatus('error');
+        setCameraErrorMsg(
+          'Webcam is currently busy in another tab or app (like another Dance Arena tab, Zoom, Meet, or LINE). Close the other tab/app and click Retry.'
         );
       } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
         setCameraStatus('not-found');
@@ -659,11 +692,16 @@ export const App: React.FC = () => {
           modeRef.current === '2p'
             ? generateVirtualPose(p2TargetPose, demoTime, 0.75, effectiveBpmRef.current, 4.7)
             : null;
-      } else if (cameraStatusRef.current === 'ready' && video && tracker?.isReady()) {
-        const detected = tracker.detect(video, nowMs, modeRef.current);
-        if (detected) {
-          p1PoseRef.current = detected.p1;
-          p2PoseRef.current = detected.p2;
+      } else if (cameraStatusRef.current === 'ready' && video) {
+        if (video.paused && streamRef.current?.active) {
+          void video.play().catch(() => {});
+        }
+        if (tracker?.isReady()) {
+          const detected = tracker.detect(video, nowMs, modeRef.current);
+          if (detected) {
+            p1PoseRef.current = detected.p1;
+            p2PoseRef.current = detected.p2;
+          }
         }
       } else {
         p1PoseRef.current = null;
@@ -840,7 +878,7 @@ export const App: React.FC = () => {
   return (
     <div className="arena-app">
       {/* Hidden webcam video source */}
-      <video ref={videoRef} playsInline muted className="hidden-video" />
+      <video ref={videoRef} autoPlay playsInline muted className="hidden-video" />
 
       {/* Top Arcade Header & Live Scorebars */}
       <header className="arena-header">
@@ -932,6 +970,17 @@ export const App: React.FC = () => {
 
         {/* Right Header Controls */}
         <div className="header-actions">
+          {phase === 'lobby' && cameraStatus === 'ready' && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => void requestCamera()}
+              title="Reconnect webcam"
+            >
+              <Camera size={15} /> RESET CAM
+            </button>
+          )}
+
           {phase === 'lobby' && (
             <div className="mode-toggle" role="group" aria-label="Game Mode">
               <button
