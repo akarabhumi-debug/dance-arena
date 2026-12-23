@@ -20,14 +20,18 @@ if (fs.existsSync(wasmSrc)) {
 }
 
 const modelDstDir = path.join(root, 'public', 'models');
-const modelDst = path.join(modelDstDir, 'pose_landmarker_lite.task');
+const oldLite = path.join(modelDstDir, 'pose_landmarker_lite.task');
+if (fs.existsSync(oldLite)) {
+  fs.unlinkSync(oldLite);
+}
+const modelDst = path.join(modelDstDir, 'pose_landmarker_full.task');
 const modelUrl =
-  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 
 if (!fs.existsSync(modelDst)) {
   fs.mkdirSync(modelDstDir, { recursive: true });
   try {
-    console.log('Downloading pose_landmarker_lite.task for 100% local serving...');
+    console.log('Downloading pose_landmarker_full.task for high-accuracy local tracking...');
     const res = await fetch(modelUrl);
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
@@ -39,5 +43,5 @@ if (!fs.existsSync(modelDst)) {
     console.warn(`Could not pre-download pose model (${err instanceof Error ? err.message : String(err)}); browser will use CDN fallback.`);
   }
 } else {
-  console.log('Local pose_landmarker_lite.task already present.');
+  console.log('Local pose_landmarker_full.task already present.');
 }

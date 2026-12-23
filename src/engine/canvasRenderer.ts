@@ -80,8 +80,9 @@ export function renderArenaFrame(params: RenderFrameParams): void {
   ctx.clearRect(0, 0, width, height);
 
   // 1. Draw Mirrored Webcam Feed OR Neon Synthwave Virtual Stage (Demo Mode)
+  let videoRect = { dx: 0, dy: 0, dw: width, dh: height };
   if (!demoMode && video && video.readyState >= 2 && video.videoWidth > 0) {
-    drawMirroredVideoCover(ctx, video, width, height);
+    videoRect = drawMirroredVideoCover(ctx, video, width, height);
     // Subtle dark arcade vignette so neon skeletons pop sharply
     const vignette = ctx.createRadialGradient(
       width / 2,
@@ -107,12 +108,12 @@ export function renderArenaFrame(params: RenderFrameParams): void {
     drawVisualizer(ctx, width, height, visualizerBars, mode);
   }
 
-  // 4. Draw Glowing Neon Skeleton Overlays
+  // 4. Draw Glowing Neon Skeleton Overlays aligned pixel-perfectly to the mirrored video cover rect
   if (p1Pose) {
-    drawNeonSkeleton(ctx, p1Pose, width, height, '#00f5ff', p1Stats, isPlaying, beatPulse);
+    drawNeonSkeleton(ctx, p1Pose, videoRect, '#00f5ff', p1Stats, isPlaying, beatPulse);
   }
   if (mode === '2p' && p2Pose) {
-    drawNeonSkeleton(ctx, p2Pose, width, height, '#ff00aa', p2Stats, isPlaying, beatPulse);
+    drawNeonSkeleton(ctx, p2Pose, videoRect, '#ff00aa', p2Stats, isPlaying, beatPulse);
   }
 
   // 5. Draw Zone Presence Badges when a player hasn't stepped in yet
@@ -136,12 +137,19 @@ export function renderArenaFrame(params: RenderFrameParams): void {
   ctx.restore();
 }
 
+interface VideoRect {
+  dx: number;
+  dy: number;
+  dw: number;
+  dh: number;
+}
+
 function drawMirroredVideoCover(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
   width: number,
   height: number
-) {
+): VideoRect {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   const scale = Math.max(width / vw, height / vh);
@@ -155,6 +163,8 @@ function drawMirroredVideoCover(
   ctx.scale(-1, 1);
   ctx.drawImage(video, dx, dy, dw, dh);
   ctx.restore();
+
+  return { dx, dy, dw, dh };
 }
 
 function drawSynthwaveDemoStage(
@@ -326,8 +336,7 @@ function drawVisualizer(
 function drawNeonSkeleton(
   ctx: CanvasRenderingContext2D,
   landmarks: NormalizedLandmark[],
-  width: number,
-  height: number,
+  videoRect: VideoRect,
   color: string,
   stats: PlayerStats,
   isPlaying: boolean,
@@ -336,10 +345,10 @@ function drawNeonSkeleton(
   const toScreen = (idx: number) => {
     const lm = landmarks[idx];
     if (!lm) return null;
-    if (lm.visibility !== undefined && lm.visibility < 0.25) return null;
+    if (lm.visibility !== undefined && lm.visibility < 0.15) return null;
     return {
-      x: (1 - lm.x) * width,
-      y: lm.y * height
+      x: videoRect.dx + (1 - lm.x) * videoRect.dw,
+      y: videoRect.dy + lm.y * videoRect.dh
     };
   };
 
@@ -398,17 +407,24 @@ function drawNeonSkeleton(
     ctx.shadowBlur = 16;
     ctx.stroke();
 
-    // Live match percentage badge floating above player's head during gameplay
+    const pillY = Math.max(44, nose.y - headR - 22);
     if (isPlaying) {
       const match = stats.liveMatch;
       const badgeColor = match >= 76 ? '#38ef7d' : match >= 52 ? '#ffe600' : color;
-      const pillY = Math.max(44, nose.y - headR - 22);
       ctx.shadowBlur = 10;
       ctx.shadowColor = badgeColor;
       ctx.font = '800 15px Orbitron, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = badgeColor;
       ctx.fillText(`${match}%`, nose.x, pillY);
+    } else if (stats.liveHint) {
+      // Live Lobby Warm-up Pose Feedback so players can test poses BEFORE hitting START!
+      ctx.shadowBlur = 14;
+      ctx.shadowColor = '#38ef7d';
+      ctx.font = '800 16px Orbitron, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#38ef7d';
+      ctx.fillText(stats.liveHint, nose.x, pillY);
     }
   }
 

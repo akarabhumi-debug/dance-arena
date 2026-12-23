@@ -29,6 +29,7 @@ import {
   FUNNY_CAPTIONS,
   generateBeatChart,
   generateVirtualPose,
+  POSE_LIST,
   POSE_MAP
 } from './engine/poses';
 import { PoseTracker } from './engine/poseTracker';
@@ -76,6 +77,20 @@ function multiplierForCombo(combo: number): number {
   if (combo >= 6) return 3;
   if (combo >= 3) return 2;
   return 1;
+}
+
+function detectWarmupPoseHint(landmarks: NormalizedLandmark[] | null): string {
+  if (!landmarks) return '';
+  let bestScore = 0;
+  let bestName = '';
+  for (const pose of POSE_LIST) {
+    const score = evaluatePose(landmarks, pose.id).score;
+    if (score > bestScore) {
+      bestScore = score;
+      bestName = pose.name;
+    }
+  }
+  return bestScore >= 72 ? `✨ ${bestName}! ${bestScore}%` : '';
 }
 
 export const App: React.FC = () => {
@@ -254,8 +269,9 @@ export const App: React.FC = () => {
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
+            width: { ideal: 960 },
+            height: { ideal: 540 },
+            frameRate: { ideal: 30 },
             facingMode: 'user'
           },
           audio: false
@@ -791,6 +807,13 @@ export const App: React.FC = () => {
         if (elapsed >= songDurationRef.current) {
           finishBattle();
         }
+      } else if (phaseRef.current === 'lobby') {
+        p1StatsRef.current.liveHint = detectWarmupPoseHint(p1PoseRef.current);
+        p2StatsRef.current.liveHint =
+          modeRef.current === '2p' ? detectWarmupPoseHint(p2PoseRef.current) : '';
+      } else {
+        p1StatsRef.current.liveHint = '';
+        p2StatsRef.current.liveHint = '';
       }
 
       // 3. Update particles & prune old effects
