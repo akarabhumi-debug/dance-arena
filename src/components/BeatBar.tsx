@@ -13,8 +13,7 @@ interface BeatBarProps {
   bpm: number;
   density: PoseDensity;
   beatOffsetSec: number;
-  beatTimes?: number[];
-  isActive: boolean; // true during both countdown and playing for continuous beat lock!
+  isActive: boolean; // true during countdown, playing, AND lobby TEST preview!
   getClock: () => { elapsedSec: number; beatPulse: number };
 }
 
@@ -26,7 +25,6 @@ export const BeatBar: React.FC<BeatBarProps> = ({
   bpm,
   density,
   beatOffsetSec,
-  beatTimes,
   isActive,
   getClock
 }) => {
@@ -69,27 +67,12 @@ export const BeatBar: React.FC<BeatBarProps> = ({
     let lastSection: RemixSection = 'groove';
     let lastBreather = false;
 
-    const hasRealBeats = Boolean(beatTimes && beatTimes.length >= 2);
-
     const frame = () => {
       rafId = requestAnimationFrame(frame);
       const { elapsedSec, beatPulse } = getClockRef.current();
 
       // 1. Update 4-beat bar indicator (1-2-3-4) & live Remix musical section
-      let currentBeatNum: number;
-      if (hasRealBeats && beatTimes && elapsedSec >= beatTimes[0]) {
-        let lo = 0;
-        let hi = beatTimes.length - 1;
-        while (lo < hi) {
-          const mid = (lo + hi + 1) >> 1;
-          if (beatTimes[mid] <= elapsedSec) lo = mid;
-          else hi = mid - 1;
-        }
-        currentBeatNum = lo;
-      } else {
-        currentBeatNum = Math.floor((elapsedSec - beatOffsetSec) / beatDur);
-      }
-
+      const currentBeatNum = Math.floor((elapsedSec - beatOffsetSec) / beatDur);
       const beatSlot = ((currentBeatNum % 4) + 4) % 4;
       if (beatSlot !== lastBeatSlot) {
         lastBeatSlot = beatSlot;
@@ -105,46 +88,22 @@ export const BeatBar: React.FC<BeatBarProps> = ({
         }
       }
 
-      // 2. Update beat grid tick lines directly at 60fps (uses real MP3 beatTimes when available!)
-      if (hasRealBeats && beatTimes) {
-        // Find first beat within visible window
-        let startIdx = Math.max(0, currentBeatNum - 2);
-        while (startIdx > 0 && beatTimes[startIdx - 1] >= elapsedSec - 0.6) startIdx--;
-        for (let i = 0; i < TICK_POOL_SIZE; i++) {
-          const el = tickRefs.current[i];
-          if (!el) continue;
-          const b = startIdx + i;
-          if (b >= beatTimes.length) {
-            el.style.display = 'none';
-            continue;
-          }
-          const dt = beatTimes[b] - elapsedSec;
-          const pct = HIT_ZONE_PCT + (dt / lookaheadSec) * (100 - HIT_ZONE_PCT);
-          if (pct >= 1 && pct <= 99) {
-            el.style.display = 'block';
-            el.style.left = `${pct}%`;
-            el.className = b % 4 === 0 ? 'beat-tick downbeat' : 'beat-tick';
-          } else {
-            el.style.display = 'none';
-          }
-        }
-      } else {
-        const firstBeatIdx = Math.floor((elapsedSec - beatOffsetSec - 0.6) / beatDur);
-        for (let i = 0; i < TICK_POOL_SIZE; i++) {
-          const el = tickRefs.current[i];
-          if (!el) continue;
-          const b = firstBeatIdx + i;
-          const beatTime = beatOffsetSec + b * beatDur;
-          const dt = beatTime - elapsedSec;
-          const pct = HIT_ZONE_PCT + (dt / lookaheadSec) * (100 - HIT_ZONE_PCT);
-          if (pct >= 1 && pct <= 99) {
-            el.style.display = 'block';
-            el.style.left = `${pct}%`;
-            const isDownbeat = ((b % 4) + 4) % 4 === 0;
-            el.className = isDownbeat ? 'beat-tick downbeat' : 'beat-tick';
-          } else {
-            el.style.display = 'none';
-          }
+      // 2. Update beat grid tick lines directly at 60fps from single exact beat grid
+      const firstBeatIdx = Math.floor((elapsedSec - beatOffsetSec - 0.6) / beatDur);
+      for (let i = 0; i < TICK_POOL_SIZE; i++) {
+        const el = tickRefs.current[i];
+        if (!el) continue;
+        const b = firstBeatIdx + i;
+        const beatTime = beatOffsetSec + b * beatDur;
+        const dt = beatTime - elapsedSec;
+        const pct = HIT_ZONE_PCT + (dt / lookaheadSec) * (100 - HIT_ZONE_PCT);
+        if (pct >= 1 && pct <= 99) {
+          el.style.display = 'block';
+          el.style.left = `${pct}%`;
+          const isDownbeat = ((b % 4) + 4) % 4 === 0;
+          el.className = isDownbeat ? 'beat-tick downbeat' : 'beat-tick';
+        } else {
+          el.style.display = 'none';
         }
       }
 
@@ -222,7 +181,7 @@ export const BeatBar: React.FC<BeatBarProps> = ({
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [isActive, notes, beatDur, beatOffsetSec, beatTimes, lookaheadSec, hitGlowWindow, density]);
+  }, [isActive, notes, beatDur, beatOffsetSec, lookaheadSec, hitGlowWindow, density]);
 
   const featuredPose = featuredPoseId ? POSE_MAP[featuredPoseId] : null;
   const sectionMeta = REMIX_SECTION_META[remixSection];

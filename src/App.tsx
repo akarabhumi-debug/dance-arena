@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   CameraOff,
@@ -91,6 +91,8 @@ export const App: React.FC = () => {
 
   // Custom local MP3 track state
   const [customTrack, setCustomTrack] = useState<CustomTrackInfo | null>(null);
+  const [customBpm, setCustomBpm] = useState<number>(120);
+  const [customBeatOffset, setCustomBeatOffset] = useState<number>(0);
   const [useCustomBpm, setUseCustomBpm] = useState<boolean>(true);
   const [trackError, setTrackError] = useState<string | null>(null);
 
@@ -114,6 +116,7 @@ export const App: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const tapTimesRef = useRef<number[]>([]);
 
   const trackerRef = useRef<PoseTracker | null>(null);
   const audioRef = useRef<DanceAudioEngine | null>(null);
@@ -145,15 +148,10 @@ export const App: React.FC = () => {
   });
   const lastCountdownValRef = useRef<3 | 2 | 1 | 0>(3);
 
-  const activeBpm = customTrack && useCustomBpm ? customTrack.detectedBpm : bpm;
-  const playbackRate = DanceAudioEngine.computePlaybackRate(activeBpm, customTrack);
-  const beatOffsetSec = customTrack ? customTrack.beatOffsetSec / playbackRate : 0;
-  const scaledBeatTimes = useMemo(
-    () => (customTrack ? customTrack.beatTimes.map((t) => t / playbackRate) : undefined),
-    [customTrack, playbackRate]
-  );
+  const activeBpm = customTrack && useCustomBpm ? customBpm : bpm;
+  const beatOffsetSec = customTrack ? customBeatOffset : 0;
   const effectiveDuration = customTrack
-    ? Math.min(Math.max(25, Math.floor(customTrack.durationSec / playbackRate)), 120)
+    ? Math.min(Math.max(25, Math.floor(customTrack.durationSec)), 120)
     : durationSec;
 
   const getBeatBarClock = useCallback(() => {
@@ -456,8 +454,7 @@ export const App: React.FC = () => {
       songDurationRef.current,
       effectiveBpmRef.current,
       densityRef.current,
-      beatOffsetSec,
-      scaledBeatTimes
+      beatOffsetSec
     );
     notesRef.current = chart;
     setNotesState(chart);
@@ -479,17 +476,19 @@ export const App: React.FC = () => {
     countInRef.current = await audio.startBattleWithCountIn(
       effectiveBpmRef.current,
       customTrack,
-      densityRef.current === 'remix'
+      densityRef.current === 'remix',
+      beatOffsetSec
     );
     lastCountdownValRef.current = 3;
     setCountdownVal(3);
     phaseRef.current = 'countdown';
     setPhase('countdown');
-  }, [beatClick, beatOffsetSec, customTrack, requestCamera, scaledBeatTimes, syncOffsetMs]);
+  }, [beatClick, beatOffsetSec, customTrack, requestCamera, syncOffsetMs]);
 
   const stopToLobby = useCallback(() => {
     audioRef.current?.stop();
     setPreviewPlaying(false);
+    setNotesState([]);
     phaseRef.current = 'lobby';
     setPhase('lobby');
   }, []);
@@ -501,16 +500,44 @@ export const App: React.FC = () => {
       audio.stop();
       setPreviewPlaying(false);
     } else {
-      void audio.startTrack(activeBpm, customTrack, density === 'remix');
+      setNotesState([]);
+      void audio.startTrack(activeBpm, customTrack, density === 'remix', beatOffsetSec);
       setPreviewPlaying(true);
     }
-  }, [activeBpm, customTrack, density, previewPlaying]);
+  }, [activeBpm, beatOffsetSec, customTrack, density, previewPlaying]);
 
   const toggleMute = useCallback(() => {
     const next = !muted;
     setMuted(next);
     audioRef.current?.setMuted(next);
   }, [muted]);
+
+  const handleTapBpm = useCallback(() => {
+    const now = performance.now();
+    const prev = tapTimesRef.current;
+    // Reset tap window if > 2 seconds since last tap
+    const recent = prev.length > 0 && now - prev[prev.length - 1] > 2000 ? [now] : [...prev.slice(-5), now];
+    tapTimesRef.current = recent;
+
+    if (recent.length >= 2) {
+      let sumInterval = 0;
+      for (let i = 1; i < recent.length; i++) {
+        sumInterval += recent[i] - recent[i - 1];
+      }
+      const avgMs = sumInterval / (recent.length - 1);
+      const tappedBpm = Math.max(70, Math.min(200, Math.round((60000 / avgMs) * 2) / 2));
+      setCustomBpm(tappedBpm);
+      setUseCustomBpm(true);
+
+      // If previewing the MP3 right now, also lock exact beat phase to the user's tap!
+      if (previewPlaying && audioRef.current) {
+        const beatDur = 60 / tappedBpm;
+        const t = audioRef.current.getElapsedSec();
+        const phase = ((t % beatDur) + beatDur) % beatDur;
+        setCustomBeatOffset(Math.round(phase * 1000) / 1000);
+      }
+    }
+  }, [previewPlaying]);
 
   const handleUploadTrack = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -519,9 +546,12 @@ export const App: React.FC = () => {
     try {
       const info = await audioRef.current.decodeTrackFile(file);
       setCustomTrack(info);
+      setCustomBpm(info.detectedBpm);
+      setCustomBeatOffset(info.beatOffsetSec);
       setUseCustomBpm(true);
+      tapTimesRef.current = [];
       if (previewPlaying) {
-        audioRef.current.startTrack(info.detectedBpm, info);
+        void audioRef.current.startTrack(info.detectedBpm, info, density === 'remix', info.beatOffsetSec);
       }
     } catch {
       setTrackError('Could not decode that audio file. Please try a standard .mp3 or .wav track.');
@@ -535,6 +565,7 @@ export const App: React.FC = () => {
       setPreviewPlaying(false);
     }
     setCustomTrack(null);
+    setCustomBeatOffset(0);
     setTrackError(null);
   };
 
@@ -657,15 +688,19 @@ export const App: React.FC = () => {
         }
 
         const notes = notesRef.current;
+        // Compensate for ~95ms real webcam + MediaPipe capture delay so striking a pose ON the beat scores PERFECT!
+        const cameraLatencySec = cameraStatusRef.current === 'ready' ? 0.095 : 0;
+        const evalElapsed = elapsed - cameraLatencySec;
+
         for (let i = 0; i < notes.length; i++) {
           const note = notes[i];
-          const dt = elapsed - note.hitTime;
+          const dt = evalElapsed - note.hitTime;
 
           const prevTime = i > 0 ? notes[i - 1].hitTime : note.hitTime - 2;
           const nextTime = i < notes.length - 1 ? notes[i + 1].hitTime : note.hitTime + 2;
           const localGap = Math.min(note.hitTime - prevTime, nextTime - note.hitTime);
-          const noteHitWindow = Math.min(HIT_WINDOW_SEC, Math.max(0.11, localGap * 0.45));
-          const goodSnapDt = Math.min(0.06, noteHitWindow * 0.4);
+          const noteHitWindow = Math.min(HIT_WINDOW_SEC, Math.max(0.16, localGap * 0.48));
+          const goodSnapDt = Math.min(0.06, noteHitWindow * 0.35);
 
           // Record peak pose match score inside this note's non-overlapping hit window
           if (Math.abs(dt) <= noteHitWindow) {
@@ -1095,7 +1130,48 @@ export const App: React.FC = () => {
                     className={`auto-bpm-toggle ${useCustomBpm ? 'active' : ''}`}
                     onClick={() => setUseCustomBpm((v) => !v)}
                   >
-                    AUTO {customTrack.detectedBpm} BPM
+                    {customBpm} BPM
+                  </button>
+                  <button
+                    type="button"
+                    className="auto-bpm-toggle"
+                    onClick={() => {
+                      setCustomBpm((b) => Math.max(70, Math.round((b - 1) * 10) / 10));
+                      setUseCustomBpm(true);
+                    }}
+                    title="Decrease track BPM by 1"
+                  >
+                    -1
+                  </button>
+                  <button
+                    type="button"
+                    className="auto-bpm-toggle"
+                    onClick={() => {
+                      setCustomBpm((b) => Math.min(200, Math.round((b + 1) * 10) / 10));
+                      setUseCustomBpm(true);
+                    }}
+                    title="Increase track BPM by 1"
+                  >
+                    +1
+                  </button>
+                  <button
+                    type="button"
+                    className="auto-bpm-toggle"
+                    onClick={() => {
+                      setCustomBpm((b) => (b > 135 ? Math.round((b / 2) * 10) / 10 : Math.min(200, Math.round(b * 2 * 10) / 10)));
+                      setUseCustomBpm(true);
+                    }}
+                    title="Toggle half / double tempo"
+                  >
+                    {customBpm > 135 ? '÷2' : '×2'}
+                  </button>
+                  <button
+                    type="button"
+                    className="auto-bpm-toggle active"
+                    onClick={handleTapBpm}
+                    title="Tap 3-4 times on the beat while pressing TEST to lock exact BPM & beat phase!"
+                  >
+                    TAP
                   </button>
                   <button
                     type="button"
@@ -1133,7 +1209,7 @@ export const App: React.FC = () => {
                     onClick={() => {
                       setDensity(opt.id);
                       if (previewPlaying) {
-                        void audioRef.current?.startTrack(activeBpm, customTrack, opt.id === 'remix');
+                        void audioRef.current?.startTrack(activeBpm, customTrack, opt.id === 'remix', beatOffsetSec);
                       }
                     }}
                   >
@@ -1216,8 +1292,7 @@ export const App: React.FC = () => {
           bpm={activeBpm}
           density={density}
           beatOffsetSec={beatOffsetSec}
-          beatTimes={scaledBeatTimes}
-          isActive={phase === 'countdown' || phase === 'playing'}
+          isActive={phase === 'countdown' || phase === 'playing' || previewPlaying}
           getClock={getBeatBarClock}
         />
       </footer>

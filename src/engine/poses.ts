@@ -404,6 +404,42 @@ export function getRemixSectionForBar(barIndex: number): RemixSection {
   return 'halftime'; // Bar 8: Half-time chill rest before next wave!
 }
 
+/**
+ * Exact beat offsets inside each 4-beat bar for Special REMIX mode.
+ * Shared by BOTH generateBeatChart (poses) and DanceAudioEngine (synth stabs/accents)
+ * so every single syncopated off-beat hit is 100% locked between audio and visuals!
+ */
+export function getRemixBarOffsets(bar: number): { section: RemixSection; offsets: number[] } {
+  const section = getRemixSectionForBar(bar);
+  if (bar <= 0) return { section: 'groove', offsets: [] };
+  const slotInCycle = (bar - 1) % 8;
+
+  switch (section) {
+    case 'groove':
+      return { section, offsets: slotInCycle === 0 ? [0, 2] : [0, 2, 3.5] };
+    case 'syncopate':
+      return {
+        section,
+        offsets:
+          slotInCycle === 2
+            ? [0, 1, 1.5, 2.5, 3]
+            : [0, 0.5, 1.5, 2.5, 3.5]
+      };
+    case 'breathe':
+      return { section, offsets: [] };
+    case 'drop':
+      return {
+        section,
+        offsets:
+          slotInCycle === 5
+            ? [0, 0.5, 1, 2, 2.5, 3, 3.5]
+            : [0, 1, 1.5, 2, 2.5, 3.5]
+      };
+    case 'halftime':
+      return { section, offsets: [0] };
+  }
+}
+
 export function beatsPerPoseForDensity(density: PoseDensity): number {
   switch (density) {
     case 'normal':
@@ -425,32 +461,12 @@ export function generateBeatChart(
   durationSec: number,
   bpm: BpmOption | number,
   density: PoseDensity = 'fast',
-  beatOffsetSec = 0,
-  beatTimes?: number[]
+  beatOffsetSec = 0
 ): BeatNote[] {
   const beatDur = 60 / bpm;
   const endTime = Math.max(8, durationSec - 0.6);
 
-  // Resolve any integer or fractional beatIndex (e.g. 13.5 for syncopation) to exact song time!
-  // Uses real DP-tracked beatTimes for custom MP3s (zero drift!) or exact beatDur grid for synth.
   const resolveBeatTime = (beatIndex: number): number => {
-    if (beatTimes && beatTimes.length >= 2) {
-      const baseIdx = Math.floor(beatIndex);
-      const frac = beatIndex - baseIdx;
-      if (baseIdx >= 0 && baseIdx < beatTimes.length) {
-        const t0 = beatTimes[baseIdx];
-        if (frac < 1e-4) return t0;
-        const t1 =
-          baseIdx + 1 < beatTimes.length
-            ? beatTimes[baseIdx + 1]
-            : t0 + beatDur;
-        return t0 + frac * (t1 - t0);
-      }
-      if (baseIdx >= beatTimes.length) {
-        const last = beatTimes[beatTimes.length - 1];
-        return last + (beatIndex - (beatTimes.length - 1)) * beatDur;
-      }
-    }
     return beatOffsetSec + beatIndex * beatDur;
   };
 
@@ -517,37 +533,10 @@ export function generateBeatChart(
   };
 
   if (density === 'remix') {
-    // Special Mode: Bar-by-bar dynamic arrangement with syncopation (.5 beats) + breather/half-time breaks!
     const maxBar = Math.ceil((endTime - beatOffsetSec) / (beatDur * 4)) + 2;
 
     for (let bar = 1; bar <= maxBar; bar++) {
-      const section = getRemixSectionForBar(bar);
-      const slotInCycle = (bar - 1) % 8;
-      let offsets: number[] = [];
-
-      switch (section) {
-        case 'groove':
-          offsets = slotInCycle === 0 ? [0, 2] : [0, 2, 3.5];
-          break;
-        case 'syncopate':
-          offsets =
-            slotInCycle === 2
-              ? [0, 1, 1.5, 2.5, 3]
-              : [0, 0.5, 1.5, 2.5, 3.5];
-          break;
-        case 'breathe':
-          offsets = [];
-          break;
-        case 'drop':
-          offsets =
-            slotInCycle === 5
-              ? [0, 0.5, 1, 2, 2.5, 3, 3.5]
-              : [0, 1, 1.5, 2, 2.5, 3.5];
-          break;
-        case 'halftime':
-          offsets = [0];
-          break;
-      }
+      const { section, offsets } = getRemixBarOffsets(bar);
 
       for (let i = 0; i < offsets.length; i++) {
         const offsetInBar = offsets[i];
