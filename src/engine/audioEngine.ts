@@ -1,4 +1,5 @@
 import type { BpmOption, CustomTrackInfo, HitGrade } from '../types/game';
+import { getRemixSectionForBar } from './poses';
 
 const BASS_PROGRESSIONS: Record<BpmOption, number[]> = {
   // MIDI notes for upbeat arcade synthwave progressions (16 steps = 1 bar, 4 bars = 64 steps)
@@ -140,6 +141,7 @@ export class DanceAudioEngine {
   private customSource: AudioBufferSourceNode | null = null;
   private muted = false;
   private beatClickEnabled = false;
+  private remixMode = false;
 
   public ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -221,8 +223,12 @@ export class DanceAudioEngine {
   /**
    * Starts music immediately (used for lobby preview).
    */
-  public startTrack(bpm: number, customTrack?: CustomTrackInfo | null): void {
-    this.startScheduledTrack(bpm, customTrack, 0);
+  public startTrack(
+    bpm: number,
+    customTrack?: CustomTrackInfo | null,
+    remixMode = false
+  ): void {
+    this.startScheduledTrack(bpm, customTrack, 0, remixMode);
   }
 
   /**
@@ -232,7 +238,8 @@ export class DanceAudioEngine {
    */
   public startBattleWithCountIn(
     bpm: number,
-    customTrack?: CustomTrackInfo | null
+    customTrack?: CustomTrackInfo | null,
+    remixMode = false
   ): { countInSec: number; beatsPerCount: number; beatDur: number } {
     const beatDur = 60 / bpm;
     // At >=155 BPM use 2 beats per countdown number so 3-2-1-DANCE! feels natural and never rushed
@@ -240,7 +247,7 @@ export class DanceAudioEngine {
     const countInBeats = 4 * beatsPerCount;
     const countInSec = countInBeats * beatDur;
 
-    this.startScheduledTrack(bpm, customTrack, countInSec);
+    this.startScheduledTrack(bpm, customTrack, countInSec, remixMode);
 
     // Schedule sample-accurate countdown tones + subtle count-in clicks on AudioContext clock
     const ctx = this.ensureContext();
@@ -265,12 +272,14 @@ export class DanceAudioEngine {
   private startScheduledTrack(
     bpm: number,
     customTrack: CustomTrackInfo | null | undefined,
-    delaySec: number
+    delaySec: number,
+    remixMode: boolean
   ): void {
     this.stop();
     const ctx = this.ensureContext();
     this.bpm = bpm;
     this.beatOffsetSec = customTrack ? customTrack.beatOffsetSec : 0;
+    this.remixMode = remixMode;
     this.isPlaying = true;
 
     // Give AudioContext 80ms headroom so initial beats never schedule in the past
@@ -385,7 +394,8 @@ export class DanceAudioEngine {
   private triggerSynthStep(step: number, time: number, stepDur: number): void {
     if (!this.ctx || !this.musicGain) return;
     const stepInBar = step % 16;
-    const barIndex = Math.floor(step / 16) % 4;
+    const totalBar = Math.floor(step / 16);
+    const barIndex = totalBar % 4;
 
     const bpmKey: BpmOption =
       this.bpm <= 110
@@ -400,12 +410,109 @@ export class DanceAudioEngine {
     const bassSeq = BASS_PROGRESSIONS[bpmKey];
     const arpSeq = ARP_NOTES[bpmKey];
 
+    // Optional metronome click strictly on every quarter-note beat regardless of section
+    if (this.beatClickEnabled && stepInBar % 4 === 0) {
+      this.playMetronomeClick(time, stepInBar === 0);
+    }
+
+    // ---- SPECIAL REMIX MODE: Dynamic Groove / Syncopate / Breathe Build-up / Overdrive Drop / Half-Time ----
+    if (this.remixMode) {
+      const section = getRemixSectionForBar(totalBar);
+      const rootMidi = bassSeq[(barIndex * 4) % bassSeq.length] + 12;
+
+      if (section === 'breathe') {
+        // BREATHE & BUILD-UP: Kick drops out! Airy synth chord swell + rising EDM snare roll into the Drop!
+        if (stepInBar === 0) {
+          this.playChordStab(time, [rootMidi, rootMidi + 4, rootMidi + 7, rootMidi + 12], stepDur * 10);
+        }
+        if (stepInBar === 0 || stepInBar === 8 || stepInBar === 10 || stepInBar === 12 || stepInBar === 13 || stepInBar === 14 || stepInBar === 15) {
+          this.playSnare(time);
+        }
+        if (stepInBar % 2 === 0) {
+          const riserMidi = arpSeq[stepInBar % arpSeq.length] + Math.floor(stepInBar / 4) * 2;
+          this.playArp(time, midiToFreq(riserMidi), stepDur * 1.4);
+        }
+        return;
+      }
+
+      if (section === 'halftime') {
+        // HALF-TIME CHILL BREAK: Feels half-tempo! Deep booming kick on Beat 1, big snare on Beat 3, sparse bass
+        if (stepInBar === 0) {
+          this.playKick(time, 1.15);
+          this.playChordStab(time, [rootMidi, rootMidi + 7, rootMidi + 12], stepDur * 7);
+        }
+        if (stepInBar === 8) {
+          this.playSnare(time);
+        }
+        if (stepInBar === 0 || stepInBar === 6 || stepInBar === 12) {
+          const midi = bassSeq[(barIndex * 4) % bassSeq.length];
+          this.playBass(time, midiToFreq(midi), stepDur * 3.5);
+        }
+        if (stepInBar % 4 === 2) {
+          this.playHiHat(time, true, 0.14);
+        }
+        return;
+      }
+
+      if (section === 'syncopate') {
+        // SYNCOPATE (คร่อมจังหวะ!): Punchy funky kicks & off-beat synth stabs right on the .5 upbeats!
+        if (stepInBar === 0 || stepInBar === 4 || stepInBar === 6 || stepInBar === 10 || stepInBar === 12) {
+          this.playKick(time, stepInBar % 4 === 0 ? 1.0 : 0.78);
+        }
+        if (stepInBar === 4 || stepInBar === 12 || stepInBar === 14) {
+          this.playSnare(time);
+        }
+        if (stepInBar % 2 === 0) {
+          this.playHiHat(time, stepInBar % 4 === 2, 0.16);
+        }
+        // Highlight off-beat syncopated stabs on steps 2, 6, 10, 14 (& of each beat!)
+        if (stepInBar === 0 || stepInBar === 2 || stepInBar === 6 || stepInBar === 10 || stepInBar === 14) {
+          this.playChordStab(time, [rootMidi, rootMidi + 7, rootMidi + 12], stepDur * 1.4);
+          const midi = bassSeq[(barIndex * 4 + Math.floor(stepInBar / 4)) % bassSeq.length];
+          this.playBass(time, midiToFreq(midi + (stepInBar % 4 === 2 ? 12 : 0)), stepDur * 1.45);
+        }
+        const arpMidi = arpSeq[(barIndex * 4 + stepInBar) % arpSeq.length];
+        if (stepInBar % 2 === 0) {
+          this.playArp(time, midiToFreq(arpMidi), stepDur * 0.95);
+        }
+        return;
+      }
+
+      if (section === 'drop') {
+        // OVERDRIVE DROP: Maximum hype! Heavy 4-on-floor kick + syncopated laser stabs + blazing 16th arp!
+        if (stepInBar % 4 === 0 || stepInBar === 14) {
+          this.playKick(time, stepInBar === 0 ? 1.18 : 1.0);
+        }
+        if (stepInBar === 4 || stepInBar === 12) {
+          this.playSnare(time);
+        }
+        if (stepInBar % 2 === 0) {
+          this.playHiHat(time, stepInBar % 4 === 2, 0.2);
+        } else {
+          this.playHiHat(time, false, 0.1);
+        }
+        if (stepInBar % 2 === 0) {
+          const noteIdx = barIndex * 4 + Math.floor(stepInBar / 4);
+          const midi = bassSeq[noteIdx % bassSeq.length];
+          this.playBass(time, midiToFreq(midi + (stepInBar % 4 === 2 ? 12 : 0)), stepDur * 1.5);
+        }
+        if (stepInBar === 0 || stepInBar === 2 || stepInBar === 8 || stepInBar === 10 || stepInBar === 14) {
+          this.playChordStab(time, [rootMidi, rootMidi + 7, rootMidi + 12], stepDur * 1.6);
+        }
+        const arpMidi = arpSeq[(barIndex * 4 + stepInBar) % arpSeq.length] + 12;
+        this.playArp(time, midiToFreq(arpMidi), stepDur * 0.85);
+        return;
+      }
+      // 'groove' falls through to the clean 4/4 groove below (plus upbeat pickup stab on step 14!)
+      if (stepInBar === 14) {
+        this.playChordStab(time, [rootMidi, rootMidi + 7, rootMidi + 12], stepDur * 1.3);
+      }
+    }
+
+    // ---- STANDARD CLEAN 4/4 ARCADE GROOVE ----
     // 1. Rock-solid 4-on-the-floor EDM kick strictly on every integer beat (steps 0, 4, 8, 12)
     if (stepInBar % 4 === 0) {
       this.playKick(time, stepInBar === 0 ? 1.05 : 0.92);
-      if (this.beatClickEnabled) {
-        this.playMetronomeClick(time, stepInBar === 0);
-      }
     }
 
     // 2. Crisp synth snare + clap strictly on beats 2 & 4 (steps 4, 12)

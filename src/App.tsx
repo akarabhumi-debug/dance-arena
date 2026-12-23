@@ -468,7 +468,8 @@ export const App: React.FC = () => {
     // Start BPM-locked AudioContext count-in (3 - 2 - 1 - DANCE! -> Beat 0 seamlessly)
     countInRef.current = audio.startBattleWithCountIn(
       effectiveBpmRef.current,
-      customTrack
+      customTrack,
+      densityRef.current === 'remix'
     );
     lastCountdownValRef.current = 3;
     setCountdownVal(3);
@@ -490,10 +491,10 @@ export const App: React.FC = () => {
       audio.stop();
       setPreviewPlaying(false);
     } else {
-      audio.startTrack(activeBpm, customTrack);
+      audio.startTrack(activeBpm, customTrack, density === 'remix');
       setPreviewPlaying(true);
     }
-  }, [activeBpm, customTrack, previewPlaying]);
+  }, [activeBpm, customTrack, density, previewPlaying]);
 
   const toggleMute = useCallback(() => {
     const next = !muted;
@@ -645,11 +646,19 @@ export const App: React.FC = () => {
           }
         }
 
-        for (const note of notesRef.current) {
+        const notes = notesRef.current;
+        for (let i = 0; i < notes.length; i++) {
+          const note = notes[i];
           const dt = elapsed - note.hitTime;
 
-          // Record peak pose match score inside the generous hit window
-          if (Math.abs(dt) <= hitWindowSec) {
+          const prevTime = i > 0 ? notes[i - 1].hitTime : note.hitTime - 2;
+          const nextTime = i < notes.length - 1 ? notes[i + 1].hitTime : note.hitTime + 2;
+          const localGap = Math.min(note.hitTime - prevTime, nextTime - note.hitTime);
+          const noteHitWindow = Math.min(HIT_WINDOW_SEC, Math.max(0.11, localGap * 0.45));
+          const goodSnapDt = Math.min(0.06, noteHitWindow * 0.4);
+
+          // Record peak pose match score inside this note's non-overlapping hit window
+          if (Math.abs(dt) <= noteHitWindow) {
             if (!note.evaluatedP1) {
               const s1 = evaluatePose(p1PoseRef.current, note.poseId).score;
               if (s1 > note.peakScoreP1) note.peakScoreP1 = s1;
@@ -660,20 +669,20 @@ export const App: React.FC = () => {
             }
           }
 
-          // Snappy ON-BEAT grading: fire PERFECT right on Beat (dt >= 0), GOOD cleanly at dt >= 0.06, or finalize at +hitWindowSec
+          // Snappy ON-BEAT grading: fire PERFECT right on Beat (dt >= 0), GOOD cleanly right after, or finalize at +noteHitWindow
           const p1Ready =
-            dt > hitWindowSec ||
+            dt > noteHitWindow ||
             (dt >= 0 && note.peakScoreP1 >= PERFECT_THRESHOLD) ||
-            (dt >= 0.06 && note.peakScoreP1 >= GOOD_THRESHOLD);
+            (dt >= goodSnapDt && note.peakScoreP1 >= GOOD_THRESHOLD);
           if (!note.evaluatedP1 && p1Ready) {
             note.evaluatedP1 = true;
             gradePlayerNote(1, note, note.peakScoreP1);
           }
 
           const p2Ready =
-            dt > hitWindowSec ||
+            dt > noteHitWindow ||
             (dt >= 0 && note.peakScoreP2 >= PERFECT_THRESHOLD) ||
-            (dt >= 0.06 && note.peakScoreP2 >= GOOD_THRESHOLD);
+            (dt >= goodSnapDt && note.peakScoreP2 >= GOOD_THRESHOLD);
           if (modeRef.current === '2p' && !note.evaluatedP2 && p2Ready) {
             note.evaluatedP2 = true;
             gradePlayerNote(2, note, note.peakScoreP2);
@@ -1002,7 +1011,7 @@ export const App: React.FC = () => {
                       setBpm(opt);
                       if (customTrack) setUseCustomBpm(false);
                       if (previewPlaying) {
-                        audioRef.current?.startTrack(opt, customTrack);
+                        audioRef.current?.startTrack(opt, customTrack, density === 'remix');
                       }
                     }}
                   >
@@ -1076,14 +1085,25 @@ export const App: React.FC = () => {
                   [
                     { id: 'normal', label: 'NORMAL (4B)' },
                     { id: 'fast', label: 'FAST (2B)' },
-                    { id: 'crazy', label: 'CRAZY (1B)' }
+                    { id: 'crazy', label: 'CRAZY (1B)' },
+                    { id: 'remix', label: '⚡ REMIX' }
                   ] as Array<{ id: PoseDensity; label: string }>
                 ).map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
-                    className={`chip-btn ${opt.id === 'crazy' ? 'hyper' : ''} ${density === opt.id ? 'active' : ''}`}
-                    onClick={() => setDensity(opt.id)}
+                    className={`chip-btn ${opt.id === 'crazy' ? 'hyper' : ''} ${opt.id === 'remix' ? 'remix' : ''} ${density === opt.id ? 'active' : ''}`}
+                    title={
+                      opt.id === 'remix'
+                        ? 'Special Mode: Syncopated off-beats + Breathe breaks + Overdrive Drops + Half-Time!'
+                        : undefined
+                    }
+                    onClick={() => {
+                      setDensity(opt.id);
+                      if (previewPlaying) {
+                        audioRef.current?.startTrack(activeBpm, customTrack, opt.id === 'remix');
+                      }
+                    }}
                   >
                     {opt.label}
                   </button>

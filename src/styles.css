@@ -556,6 +556,21 @@ body,
   box-shadow: 0 0 16px rgba(255, 180, 0, 0.55);
 }
 
+.chip-btn.remix {
+  border-color: rgba(255, 0, 170, 0.6);
+  background: linear-gradient(135deg, rgba(0, 245, 255, 0.14), rgba(255, 0, 170, 0.18));
+  color: #ffe6ff;
+}
+
+.chip-btn.remix.active {
+  border-color: #ffe600;
+  background: linear-gradient(135deg, rgba(0, 245, 255, 0.34), rgba(255, 0, 170, 0.42));
+  color: #ffffff;
+  box-shadow:
+    0 0 18px rgba(255, 0, 170, 0.6),
+    0 0 12px rgba(0, 245, 255, 0.45);
+}
+
 .chip-btn.upload {
   border-color: rgba(255, 0, 170, 0.45);
   color: #ff99dd;
@@ -932,6 +947,56 @@ body,
   gap: 2px;
   z-index: 4;
   will-change: left, transform, opacity;
+}
+
+.pose-note-card.syncopated {
+  width: 72px;
+  height: 82px;
+  border-style: dashed;
+  background: linear-gradient(160deg, rgba(35, 8, 48, 0.96), rgba(14, 7, 34, 0.96));
+}
+
+.sync-badge {
+  position: absolute;
+  top: -7px;
+  right: -6px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, #ff00aa, #ffe600);
+  color: #090418;
+  font-family: 'Orbitron', sans-serif;
+  font-size: 9px;
+  font-weight: 900;
+  box-shadow: 0 0 10px rgba(255, 0, 170, 0.8);
+}
+
+.section-phase-pill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--cyan);
+  background: rgba(255, 255, 255, 0.06);
+  font-family: 'Orbitron', sans-serif;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  white-space: nowrap;
+}
+
+.breather-banner {
+  position: absolute;
+  inset: 0;
+  left: 22%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Orbitron', sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  text-shadow: 0 0 16px currentColor;
+  pointer-events: none;
+  animation: pulseDot 0.9s infinite;
+  z-index: 2;
 }
 
 .pose-note-label {

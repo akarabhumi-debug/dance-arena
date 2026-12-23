@@ -5,7 +5,8 @@ import type {
   PoseDefinition,
   PoseDensity,
   PoseEvaluation,
-  PoseId
+  PoseId,
+  RemixSection
 } from '../types/game';
 
 export const POSE_LIST: PoseDefinition[] = [
@@ -378,6 +379,31 @@ export function evaluatePose(
   };
 }
 
+export const REMIX_SECTION_META: Record<
+  RemixSection,
+  { label: string; sub: string; color: string }
+> = {
+  groove: { label: 'GROOVE', sub: 'Lock into the beat', color: '#00f5ff' },
+  syncopate: { label: '⚡ SYNCOPATE', sub: 'Off-beat combos!', color: '#ff00aa' },
+  breathe: { label: '🌊 BREATHE', sub: 'Catch your breath — build-up!', color: '#38ef7d' },
+  drop: { label: '🔥 OVERDRIVE DROP', sub: 'Max syncopated combo!', color: '#ffe600' },
+  halftime: { label: '🌙 HALF-TIME', sub: 'Slow chill groove', color: '#b84dff' }
+};
+
+/**
+ * Shared 8-bar musical phrase structure used by BOTH the Remix pose chart and the Web Audio synth!
+ * Bar 0 = intro (beats 0..3), then every 8-bar cycle shifts groove, syncopation, rest, drop, and half-time.
+ */
+export function getRemixSectionForBar(barIndex: number): RemixSection {
+  if (barIndex <= 0) return 'groove';
+  const slot = (barIndex - 1) % 8;
+  if (slot === 0 || slot === 1) return 'groove'; // Bars 1-2: Groovy warm-up + pickup
+  if (slot === 2 || slot === 3) return 'syncopate'; // Bars 3-4: Dense syncopation (คร่อมจังหวะ)
+  if (slot === 4) return 'breathe'; // Bar 5: Full breather / build-up rest!
+  if (slot === 5 || slot === 6) return 'drop'; // Bars 6-7: Explosive syncopated drop!
+  return 'halftime'; // Bar 8: Half-time chill rest before next wave!
+}
+
 export function beatsPerPoseForDensity(density: PoseDensity): number {
   switch (density) {
     case 'normal':
@@ -386,11 +412,14 @@ export function beatsPerPoseForDensity(density: PoseDensity): number {
       return 2; // Every half-bar (Kick 1 & Kick 3)
     case 'crazy':
       return 1; // Every single beat (4-on-the-floor Kick & Snare!)
+    case 'remix':
+      return 1.25; // Average spacing reference for dynamic lookahead
   }
 }
 
 /**
  * Generates a 4/4 beat-locked sequence of dance pose notes synced to BPM, density, and track phase offset.
+ * In special 'remix' mode, combines dense half-beat syncopations (คร่อมจังหวะ) with musical breather & half-time breaks!
  */
 export function generateBeatChart(
   durationSec: number,
@@ -399,9 +428,6 @@ export function generateBeatChart(
   beatOffsetSec = 0
 ): BeatNote[] {
   const beatDur = 60 / bpm;
-  const beatsPerPose = beatsPerPoseForDensity(density);
-  // Start on Beat 4 (start of Bar 2) so players see the first pose smoothly cross the BeatBar
-  const startBeat = 4;
   const endTime = Math.max(8, durationSec - 0.6);
 
   const sequencePool: PoseId[] = [
@@ -415,44 +441,137 @@ export function generateBeatChart(
     'star_jump'
   ];
 
-  // Energetic musical pairs that flow naturally on rapid 1-beat / 2-beat grids
+  // Snappy upper-body poses ideal for rapid half-beat syncopated transitions
+  const snappyArmPool: PoseId[] = [
+    'hands_up',
+    't_pose',
+    'left_dab',
+    'right_dab',
+    'disco_right',
+    'disco_left',
+    'star_jump'
+  ];
+
   const comboFollowUps: Partial<Record<PoseId, PoseId[]>> = {
     left_dab: ['right_dab', 'hands_up', 'disco_right'],
     right_dab: ['left_dab', 'star_jump', 'disco_left'],
     disco_right: ['disco_left', 'hands_up', 't_pose'],
     disco_left: ['disco_right', 'star_jump', 't_pose'],
-    squat: ['hands_up', 'star_jump', 't_pose']
+    squat: ['hands_up', 'star_jump', 't_pose'],
+    t_pose: ['hands_up', 'star_jump', 'left_dab', 'right_dab'],
+    hands_up: ['t_pose', 'disco_right', 'disco_left', 'star_jump']
   };
 
   const notes: BeatNote[] = [];
-  let beatIndex = startBeat;
   let prevPose: PoseId | null = null as PoseId | null;
   let id = 1;
 
-  while (beatOffsetSec + beatIndex * beatDur <= endTime) {
+  const pickPose = (allowSquat: boolean, preferCombo: boolean): PoseId => {
+    const pool = allowSquat ? sequencePool : snappyArmPool;
+    const followUps: PoseId[] | undefined = prevPose ? comboFollowUps[prevPose] : undefined;
     let candidate: PoseId;
-    const followUps: PoseId[] | undefined =
-      prevPose ? comboFollowUps[prevPose] : undefined;
 
-    if (followUps && followUps.length > 0 && density !== 'normal' && Math.random() < 0.45) {
-      candidate = followUps[Math.floor(Math.random() * followUps.length)];
+    if (followUps && followUps.length > 0 && preferCombo && Math.random() < 0.55) {
+      const validFollowUps = allowSquat
+        ? followUps
+        : followUps.filter((p) => p !== 'squat');
+      candidate =
+        validFollowUps.length > 0
+          ? validFollowUps[Math.floor(Math.random() * validFollowUps.length)]
+          : pool[Math.floor(Math.random() * pool.length)];
     } else {
-      candidate = sequencePool[Math.floor(Math.random() * sequencePool.length)];
+      candidate = pool[Math.floor(Math.random() * pool.length)];
     }
 
     if (prevPose !== null && candidate === prevPose) {
       const nextIdx: number =
-        (sequencePool.indexOf(candidate) + 1 + Math.floor(Math.random() * 3)) %
-        sequencePool.length;
-      candidate = sequencePool[nextIdx];
+        (pool.indexOf(candidate) + 1 + Math.floor(Math.random() * 3)) % pool.length;
+      candidate = pool[nextIdx];
     }
     prevPose = candidate;
+    return candidate;
+  };
 
+  if (density === 'remix') {
+    // Special Mode: Bar-by-bar dynamic arrangement with syncopation (.5 beats) + breather/half-time breaks!
+    const maxBar = Math.ceil((endTime - beatOffsetSec) / (beatDur * 4)) + 1;
+
+    for (let bar = 1; bar <= maxBar; bar++) {
+      const section = getRemixSectionForBar(bar);
+      const slotInCycle = (bar - 1) % 8;
+      let offsets: number[] = [];
+
+      switch (section) {
+        case 'groove':
+          // Groovy 2-beat pulse + cheeky off-beat pickup on 3.5 in the 2nd bar!
+          offsets = slotInCycle === 0 ? [0, 2] : [0, 2, 3.5];
+          break;
+        case 'syncopate':
+          // Funky syncopation (คร่อมจังหวะ) locked to 8th-note off-beats!
+          offsets =
+            slotInCycle === 2
+              ? [0, 1, 1.5, 2.5, 3]
+              : [0, 0.5, 1.5, 2.5, 3.5];
+          break;
+        case 'breathe':
+          // Full breather / filter build-up bar — ZERO poses so players catch their breath!
+          offsets = [];
+          break;
+        case 'drop':
+          // Explosive syncopated Overdrive Drop!
+          offsets =
+            slotInCycle === 5
+              ? [0, 0.5, 1, 2, 2.5, 3, 3.5]
+              : [0, 1, 1.5, 2, 2.5, 3.5];
+          break;
+        case 'halftime':
+          // Half-time chill rest: 1 dramatic heroic pose on Beat 1, then 3 beats of breathing space!
+          offsets = [0];
+          break;
+      }
+
+      for (let i = 0; i < offsets.length; i++) {
+        const offsetInBar = offsets[i];
+        const beatIndex = bar * 4 + offsetInBar;
+        const hitTime = beatOffsetSec + beatIndex * beatDur;
+        if (hitTime > endTime) break;
+
+        const isSyncopated = Math.abs(offsetInBar % 1) > 0.01;
+        const gapFromPrev = i > 0 ? offsetInBar - offsets[i - 1] : 2;
+        const allowSquat = !isSyncopated && gapFromPrev >= 1.5;
+        const poseId = pickPose(allowSquat, true);
+
+        notes.push({
+          id: id++,
+          poseId,
+          hitTime,
+          beatIndex,
+          isSyncopated,
+          section,
+          evaluatedP1: false,
+          evaluatedP2: false,
+          peakScoreP1: 0,
+          peakScoreP2: 0
+        });
+      }
+    }
+
+    return notes;
+  }
+
+  // Standard steady 4/4 modes (Normal 4B, Fast 2B, Crazy 1B)
+  const beatsPerPose = beatsPerPoseForDensity(density);
+  const startBeat = 4;
+  let beatIndex = startBeat;
+
+  while (beatOffsetSec + beatIndex * beatDur <= endTime) {
+    const poseId = pickPose(beatsPerPose >= 2, density !== 'normal');
     notes.push({
       id: id++,
-      poseId: candidate,
+      poseId,
       hitTime: beatOffsetSec + beatIndex * beatDur,
       beatIndex,
+      isSyncopated: false,
       evaluatedP1: false,
       evaluatedP2: false,
       peakScoreP1: 0,

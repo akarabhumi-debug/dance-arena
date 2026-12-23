@@ -1,7 +1,8 @@
 export type GameMode = '2p' | 'solo';
 export type GamePhase = 'lobby' | 'countdown' | 'playing' | 'results';
 export type BpmOption = 100 | 120 | 140 | 160 | 180;
-export type PoseDensity = 'normal' | 'fast' | 'crazy';
+export type PoseDensity = 'normal' | 'fast' | 'crazy' | 'remix';
+export type RemixSection = 'groove' | 'syncopate' | 'breathe' | 'drop' | 'halftime';
 export type PlayerId = 1 | 2;
 export type HitGrade = 'PERFECT' | 'GOOD' | 'MISS';
 
@@ -41,6 +42,8 @@ export interface BeatNote {
   poseId: PoseId;
   hitTime: number; // seconds from song start
   beatIndex: number;
+  isSyncopated?: boolean;
+  section?: RemixSection;
   evaluatedP1: boolean;
   evaluatedP2: boolean;
   peakScoreP1: number;
