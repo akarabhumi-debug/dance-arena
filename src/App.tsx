@@ -32,7 +32,7 @@ import {
   POSE_LIST,
   POSE_MAP
 } from './engine/poses';
-import { PoseTracker } from './engine/poseTracker';
+import { PoseTracker, type TrackerDelegate } from './engine/poseTracker';
 import type {
   BeatNote,
   BpmOption,
@@ -116,6 +116,8 @@ export const App: React.FC = () => {
   const [cameraErrorMsg, setCameraErrorMsg] = useState<string>('');
   const [trackerStatus, setTrackerStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [trackerError, setTrackerError] = useState<string | null>(null);
+  const [trackerDelegate, setTrackerDelegate] = useState<TrackerDelegate>('GPU');
+  const [trackerSwitching, setTrackerSwitching] = useState<boolean>(false);
 
   // Live HUD state (synced smoothly from refs)
   const [countdownVal, setCountdownVal] = useState<3 | 2 | 1 | 0>(3);
@@ -180,7 +182,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     modeRef.current = mode;
-    void trackerRef.current?.setMode(mode);
+    trackerRef.current?.setMode(mode);
   }, [mode]);
 
   useEffect(() => {
@@ -220,9 +222,12 @@ export const App: React.FC = () => {
     let cancelled = false;
     setTrackerStatus('loading');
     tracker
-      .init(2)
+      .init('GPU')
       .then(() => {
-        if (!cancelled) setTrackerStatus('ready');
+        if (!cancelled) {
+          setTrackerDelegate(tracker.getDelegate());
+          setTrackerStatus('ready');
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -240,6 +245,23 @@ export const App: React.FC = () => {
       }
     };
   }, []);
+
+  const toggleTrackerDelegate = useCallback(async () => {
+    const tracker = trackerRef.current;
+    if (!tracker || trackerSwitching) return;
+    const next: TrackerDelegate = tracker.getDelegate() === 'GPU' ? 'CPU' : 'GPU';
+    setTrackerSwitching(true);
+    try {
+      await tracker.switchDelegate(next);
+      setTrackerDelegate(tracker.getDelegate());
+      setTrackerStatus('ready');
+    } catch (err) {
+      setTrackerStatus('error');
+      setTrackerError(err instanceof Error ? err.message : 'Pose tracker failed to switch');
+    } finally {
+      setTrackerSwitching(false);
+    }
+  }, [trackerSwitching]);
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -306,7 +328,10 @@ export const App: React.FC = () => {
 
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+        await Promise.race([
+          videoRef.current.play().catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 350))
+        ]);
       }
       setCameraStatus('ready');
     } catch (err) {
@@ -874,13 +899,18 @@ export const App: React.FC = () => {
           setP1Stats({ ...p1StatsRef.current });
           setP2Stats({ ...p2StatsRef.current });
         } else {
-          // Keep lobby detection indicators live
+          // Keep lobby detection indicators & auto-recovery engine state live
           setP1Stats((prev) =>
             prev.detected === p1StatsRef.current.detected ? prev : { ...p1StatsRef.current }
           );
           setP2Stats((prev) =>
             prev.detected === p2StatsRef.current.detected ? prev : { ...p2StatsRef.current }
           );
+          if (tracker) {
+            const diag = tracker.getDiagnostics();
+            setTrackerDelegate((prev) => (prev === diag.delegate ? prev : diag.delegate));
+            setTrackerSwitching((prev) => (prev === diag.switching ? prev : diag.switching));
+          }
         }
       }
     };
@@ -974,14 +1004,37 @@ export const App: React.FC = () => {
           </div>
         ) : (
           <div className="lobby-quick-status">
-            <span className={`status-dot ${trackerStatus === 'ready' ? 'ok' : trackerStatus === 'error' ? 'err' : 'loading'}`} />
+            <span
+              className={`status-dot ${
+                trackerSwitching
+                  ? 'loading'
+                  : trackerStatus === 'ready'
+                    ? 'ok'
+                    : trackerStatus === 'error'
+                      ? 'err'
+                      : 'loading'
+              }`}
+            />
             <span className="status-text">
-              {trackerStatus === 'ready'
-                ? 'BODY TRACKING READY'
-                : trackerStatus === 'error'
-                  ? 'TRACKER ERROR'
-                  : 'LOADING TRACKING ENGINE...'}
+              {trackerSwitching
+                ? 'OPTIMIZING TRACKING...'
+                : trackerStatus === 'ready'
+                  ? 'BODY TRACKING READY'
+                  : trackerStatus === 'error'
+                    ? 'TRACKER ERROR'
+                    : 'LOADING TRACKING ENGINE...'}
             </span>
+            {trackerStatus === 'ready' && cameraStatus === 'ready' && (
+              <button
+                type="button"
+                className="delegate-chip"
+                onClick={() => void toggleTrackerDelegate()}
+                disabled={trackerSwitching}
+                title="Switch tracking engine between GPU and CPU if body tracking doesn't lock on"
+              >
+                {trackerDelegate}
+              </button>
+            )}
             {cameraStatus === 'ready' && p1Stats.detected && (
               <span className="player-tag cyan">P1 LOCKED</span>
             )}

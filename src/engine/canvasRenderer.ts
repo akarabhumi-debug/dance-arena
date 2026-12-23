@@ -466,18 +466,22 @@ function drawZoneStatusBadges(
   const drawEmptyPrompt = (cx: number, label: string, color: string) => {
     ctx.save();
     ctx.textAlign = 'center';
-    ctx.font = '700 16px Orbitron, sans-serif';
-    ctx.fillStyle = 'rgba(8, 6, 22, 0.72)';
-    const boxW = 228;
-    const boxH = 44;
-    ctx.fillRect(cx - boxW / 2, height * 0.48 - boxH / 2, boxW, boxH);
+    ctx.fillStyle = 'rgba(8, 6, 22, 0.78)';
+    const boxW = 286;
+    const boxH = 58;
+    ctx.fillRect(cx - boxW / 2, height * 0.44 - boxH / 2, boxW, boxH);
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(cx - boxW / 2, height * 0.48 - boxH / 2, boxW, boxH);
+    ctx.strokeRect(cx - boxW / 2, height * 0.44 - boxH / 2, boxW, boxH);
+    ctx.font = '700 15px Orbitron, sans-serif';
     ctx.fillStyle = color;
     ctx.shadowColor = color;
     ctx.shadowBlur = 10;
-    ctx.fillText(label, cx, height * 0.48 + 6);
+    ctx.fillText(label, cx, height * 0.44 - 2);
+    ctx.shadowBlur = 0;
+    ctx.font = '600 11px Rajdhani, sans-serif';
+    ctx.fillStyle = 'rgba(230, 236, 255, 0.78)';
+    ctx.fillText('SHOW HEAD, SHOULDERS & ARMS', cx, height * 0.44 + 17);
     ctx.restore();
   };
 

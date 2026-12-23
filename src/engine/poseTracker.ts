@@ -10,13 +10,25 @@ function resolveLocalAsset(relativePath: string): string {
 const CDN_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 
+export type TrackerDelegate = 'GPU' | 'CPU';
+
 export interface ZonePoses {
   p1: NormalizedLandmark[] | null;
   p2: NormalizedLandmark[] | null;
 }
 
-const POSE_HOLD_MS = 300; // Keep last valid pose briefly to eliminate single-frame flicker
-const SMOOTH_ALPHA = 0.58; // Responsive EMA smoothing for silky 60fps skeleton motion
+export interface TrackerDiagnostics {
+  delegate: TrackerDelegate;
+  switching: boolean;
+  lastInferenceMs: number;
+  rawPoseCount: number;
+}
+
+const POSE_HOLD_MS = 320; // Keep last valid pose briefly to eliminate single-frame flicker
+const SMOOTH_ALPHA = 0.6; // Responsive EMA smoothing for silky 60fps skeleton motion
+const MAX_INPUT_DIM = 384; // BlazePose internally resizes to 256x256; 384px is sharp & 6x faster
+const SLOW_GPU_MS = 130; // Auto-fallback to CPU if WebGL GPU delegate is software-emulated/slow
+const SILENT_GPU_EMPTY_LIMIT = 40; // ~2.5-3s of 0 poses on live GPU -> auto-test CPU fallback
 
 function smoothLandmarks(
   prev: NormalizedLandmark[] | null,
@@ -34,18 +46,51 @@ function smoothLandmarks(
   });
 }
 
+function hasHardwareWebGL(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl =
+      (canvas.getContext('webgl2') as WebGL2RenderingContext | null) ||
+      (canvas.getContext('webgl') as WebGLRenderingContext | null);
+    if (!gl) return false;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = String(
+      ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
+    ).toLowerCase();
+    const isSoftware =
+      renderer.includes('swiftshader') ||
+      renderer.includes('llvmpipe') ||
+      renderer.includes('software') ||
+      renderer.includes('microsoft basic render');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return !isSoftware;
+  } catch {
+    return false;
+  }
+}
+
 export class PoseTracker {
   private landmarker: PoseLandmarker | null = null;
   private initializing: Promise<void> | null = null;
-  private currentNumPoses = 2;
-  private lastVideoTime = -1;
-  private lastDetectMs = 0;
+  private nextDetectMs = 0;
   private lastTimestampMs = 0;
-  private updatingOptions = false;
   private consecutiveErrors = 0;
-  private activeDelegate: 'GPU' | 'CPU' = 'GPU';
+  private activeDelegate: TrackerDelegate = 'GPU';
+  private switching = false;
   private ready = false;
   private errorMessage: string | null = null;
+
+  // Auto-recovery diagnostics for silent/slow GPU delegates
+  private slowGpuFrames = 0;
+  private emptyGpuFrames = 0;
+  private everDetectedOnGpu = false;
+  private autoSwitchedToCpu = false;
+  private lastInferenceMs = 0;
+  private lastRawPoseCount = 0;
+
+  // Lightweight 2D canvas bridge avoids HTMLVideoElement WebGL YUV/texture bugs across browsers
+  private inputCanvas: HTMLCanvasElement | null = null;
+  private inputCtx: CanvasRenderingContext2D | null = null;
 
   // Anti-flicker pose buffers per zone
   private smoothP1: NormalizedLandmark[] | null = null;
@@ -57,8 +102,17 @@ export class PoseTracker {
     return this.ready;
   }
 
-  public getDelegate(): 'GPU' | 'CPU' {
+  public getDelegate(): TrackerDelegate {
     return this.activeDelegate;
+  }
+
+  public getDiagnostics(): TrackerDiagnostics {
+    return {
+      delegate: this.activeDelegate,
+      switching: this.switching,
+      lastInferenceMs: this.lastInferenceMs,
+      rawPoseCount: this.lastRawPoseCount
+    };
   }
 
   public getError(): string | null {
@@ -66,23 +120,24 @@ export class PoseTracker {
   }
 
   public resetVideoState(): void {
-    this.lastVideoTime = -1;
-    this.lastDetectMs = 0;
+    this.nextDetectMs = 0;
     this.smoothP1 = null;
     this.smoothP2 = null;
+    this.slowGpuFrames = 0;
+    this.emptyGpuFrames = 0;
   }
 
-  public async init(numPoses: 1 | 2 = 2): Promise<void> {
-    if (this.landmarker && this.currentNumPoses === numPoses) {
+  public async init(preferredDelegate: TrackerDelegate = 'GPU'): Promise<void> {
+    if (this.landmarker && this.ready) {
       return;
     }
     if (this.initializing) {
       await this.initializing;
-      if (this.landmarker && this.currentNumPoses === numPoses) return;
+      return;
     }
 
-    this.currentNumPoses = numPoses;
-    this.initializing = this.loadModel(numPoses);
+    const useCpu = preferredDelegate === 'CPU' || !hasHardwareWebGL();
+    this.initializing = this.loadModel(useCpu);
     try {
       await this.initializing;
     } finally {
@@ -90,7 +145,20 @@ export class PoseTracker {
     }
   }
 
-  private async loadModel(numPoses: 1 | 2, forceCpu = false): Promise<void> {
+  public async switchDelegate(target: TrackerDelegate): Promise<void> {
+    if (this.switching) return;
+    if (this.ready && this.activeDelegate === target) return;
+    this.autoSwitchedToCpu = target === 'CPU';
+    this.switching = true;
+    this.ready = false;
+    try {
+      await this.loadModel(target === 'CPU');
+    } finally {
+      this.switching = false;
+    }
+  }
+
+  private async loadModel(forceCpu = false): Promise<void> {
     this.errorMessage = null;
     if (this.landmarker) {
       try {
@@ -106,17 +174,18 @@ export class PoseTracker {
       const vision = await FilesetResolver.forVisionTasks(wasmRoot);
       const modelAssetPath = await this.resolveModelPath();
 
-      const createWith = (delegate: 'GPU' | 'CPU') =>
+      // Always keep numPoses: 2 and filter Solo vs 2P in JS — avoids setOptions graph-rebuild bugs
+      const createWith = (delegate: TrackerDelegate) =>
         PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
             modelAssetPath,
             delegate
           },
           runningMode: 'VIDEO',
-          numPoses,
-          minPoseDetectionConfidence: 0.25,
-          minPosePresenceConfidence: 0.25,
-          minTrackingConfidence: 0.25
+          numPoses: 2,
+          minPoseDetectionConfidence: 0.2,
+          minPosePresenceConfidence: 0.2,
+          minTrackingConfidence: 0.2
         });
 
       if (forceCpu) {
@@ -133,8 +202,9 @@ export class PoseTracker {
       }
 
       this.consecutiveErrors = 0;
-      this.lastVideoTime = -1;
-      this.lastDetectMs = 0;
+      this.slowGpuFrames = 0;
+      this.emptyGpuFrames = 0;
+      this.nextDetectMs = 0;
       this.ready = true;
     } catch (err) {
       this.ready = false;
@@ -154,46 +224,112 @@ export class PoseTracker {
     return CDN_MODEL_URL;
   }
 
-  public async setMode(mode: GameMode): Promise<void> {
-    const targetPoses: 1 | 2 = mode === 'solo' ? 1 : 2;
-    if (!this.landmarker || !this.ready) return;
-    if (this.currentNumPoses === targetPoses) return;
-    this.updatingOptions = true;
-    try {
-      this.currentNumPoses = targetPoses;
-      await this.landmarker.setOptions({ numPoses: targetPoses });
-    } catch {
-      // Ignore transient setOptions errors
-    } finally {
-      this.updatingOptions = false;
+  public setMode(mode: GameMode): void {
+    // Never call landmarker.setOptions() on live VIDEO graph (can break tracking in some browsers).
+    // Instead keep numPoses: 2 and cleanly clear P2 buffer when entering solo mode.
+    if (mode === 'solo') {
+      this.smoothP2 = null;
     }
   }
 
+  private prepareInputFrame(video: HTMLVideoElement): HTMLCanvasElement | null {
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    if (vw === 0 || vh === 0) return null;
+
+    const scale = Math.min(1, MAX_INPUT_DIM / Math.max(vw, vh));
+    const cw = Math.max(64, Math.round(vw * scale));
+    const ch = Math.max(64, Math.round(vh * scale));
+
+    if (!this.inputCanvas) {
+      this.inputCanvas = document.createElement('canvas');
+      this.inputCtx = this.inputCanvas.getContext('2d');
+    }
+    if (!this.inputCtx) return null;
+
+    if (this.inputCanvas.width !== cw || this.inputCanvas.height !== ch) {
+      this.inputCanvas.width = cw;
+      this.inputCanvas.height = ch;
+    }
+    this.inputCtx.drawImage(video, 0, 0, cw, ch);
+    return this.inputCanvas;
+  }
+
+  private triggerAutoCpuFallback(): void {
+    if (this.autoSwitchedToCpu || this.activeDelegate === 'CPU' || this.switching || this.initializing) {
+      return;
+    }
+    this.autoSwitchedToCpu = true;
+    this.switching = true;
+    this.ready = false;
+    this.initializing = this.loadModel(true)
+      .catch(() => {
+        // Keep video rendering even if CPU fallback fails
+      })
+      .finally(() => {
+        this.switching = false;
+        this.initializing = null;
+      });
+  }
+
   public detect(video: HTMLVideoElement, timestampMs: number, mode: GameMode): ZonePoses | null {
-    if (!this.landmarker || !this.ready || this.updatingOptions) return null;
+    if (!this.landmarker || !this.ready || this.switching) return null;
     if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return null;
 
-    // Run smoothly at up to ~30fps (fast inference, no main-thread choking)
-    if (timestampMs - this.lastDetectMs < 30 && video.currentTime === this.lastVideoTime) {
+    // Adaptive pacing keeps UI & 60fps canvas buttery-smooth on every device
+    if (timestampMs < this.nextDetectMs) {
       return null;
     }
-    if (timestampMs - this.lastDetectMs < 24) {
-      return null;
-    }
-    this.lastVideoTime = video.currentTime;
-    this.lastDetectMs = timestampMs;
+
+    const frameCanvas = this.prepareInputFrame(video);
+    if (!frameCanvas) return null;
 
     // Guarantee strictly increasing integer timestamps required by MediaPipe VIDEO mode
     const safeTs = Math.max(Math.floor(timestampMs), this.lastTimestampMs + 1);
     this.lastTimestampMs = safeTs;
 
     try {
-      const result = this.landmarker.detectForVideo(video, safeTs);
+      const t0 = performance.now();
+      const result = this.landmarker.detectForVideo(frameCanvas, safeTs);
+      const elapsedMs = performance.now() - t0;
+      this.lastInferenceMs = Math.round(elapsedMs);
+      this.nextDetectMs = timestampMs + Math.max(28, Math.min(260, elapsedMs * 1.45));
       this.consecutiveErrors = 0;
+
       const rawPoses = (result.landmarks ?? []) as NormalizedLandmark[][];
+      this.lastRawPoseCount = rawPoses.length;
+
+      // Self-heal if WebGL GPU delegate is software-emulated (very slow) OR silently returns 0 poses
+      if (this.activeDelegate === 'GPU' && !this.autoSwitchedToCpu) {
+        if (elapsedMs > 400) {
+          this.triggerAutoCpuFallback();
+          return null;
+        }
+        if (elapsedMs > SLOW_GPU_MS) {
+          this.slowGpuFrames += 1;
+          if (this.slowGpuFrames >= 2) {
+            this.triggerAutoCpuFallback();
+            return null;
+          }
+        } else {
+          this.slowGpuFrames = 0;
+        }
+
+        if (rawPoses.length > 0) {
+          this.everDetectedOnGpu = true;
+          this.emptyGpuFrames = 0;
+        } else if (!this.everDetectedOnGpu) {
+          this.emptyGpuFrames += 1;
+          if (this.emptyGpuFrames >= SILENT_GPU_EMPTY_LIMIT) {
+            this.triggerAutoCpuFallback();
+            return null;
+          }
+        }
+      }
+
       const assigned = assignPosesToZones(rawPoses, mode);
 
-      // Smooth & hold poses across brief 300ms dropouts so skeletons stay rock-solid!
+      // Smooth & hold poses across brief dropouts so skeletons stay rock-solid
       if (assigned.p1) {
         this.smoothP1 = smoothLandmarks(this.smoothP1, assigned.p1);
         this.lastP1SeenMs = timestampMs;
@@ -218,16 +354,8 @@ export class PoseTracker {
       };
     } catch {
       this.consecutiveErrors += 1;
-      // If WebGL GPU context drops, recover automatically onto CPU delegate
-      if (this.consecutiveErrors === 3 && !this.initializing) {
-        this.ready = false;
-        this.initializing = this.loadModel(this.currentNumPoses as 1 | 2, true)
-          .catch(() => {
-            // Keep video rendering even if pose tracker cannot recover
-          })
-          .finally(() => {
-            this.initializing = null;
-          });
+      if (this.consecutiveErrors >= 2 && this.activeDelegate === 'GPU') {
+        this.triggerAutoCpuFallback();
       }
       return null;
     }
@@ -242,6 +370,8 @@ export class PoseTracker {
       }
       this.landmarker = null;
     }
+    this.inputCanvas = null;
+    this.inputCtx = null;
     this.ready = false;
   }
 }
