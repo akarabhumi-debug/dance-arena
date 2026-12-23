@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CameraOff,
@@ -87,6 +87,7 @@ export const App: React.FC = () => {
   const [durationSec, setDurationSec] = useState<number>(45);
   const [muted, setMuted] = useState<boolean>(false);
   const [beatClick, setBeatClick] = useState<boolean>(false);
+  const [syncOffsetMs, setSyncOffsetMs] = useState<number>(0);
 
   // Custom local MP3 track state
   const [customTrack, setCustomTrack] = useState<CustomTrackInfo | null>(null);
@@ -145,9 +146,14 @@ export const App: React.FC = () => {
   const lastCountdownValRef = useRef<3 | 2 | 1 | 0>(3);
 
   const activeBpm = customTrack && useCustomBpm ? customTrack.detectedBpm : bpm;
-  const beatOffsetSec = customTrack ? customTrack.beatOffsetSec : 0;
+  const playbackRate = DanceAudioEngine.computePlaybackRate(activeBpm, customTrack);
+  const beatOffsetSec = customTrack ? customTrack.beatOffsetSec / playbackRate : 0;
+  const scaledBeatTimes = useMemo(
+    () => (customTrack ? customTrack.beatTimes.map((t) => t / playbackRate) : undefined),
+    [customTrack, playbackRate]
+  );
   const effectiveDuration = customTrack
-    ? Math.min(Math.max(25, Math.floor(customTrack.durationSec)), 120)
+    ? Math.min(Math.max(25, Math.floor(customTrack.durationSec / playbackRate)), 120)
     : durationSec;
 
   const getBeatBarClock = useCallback(() => {
@@ -187,6 +193,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     audioRef.current?.setBeatClick(beatClick);
   }, [beatClick]);
+
+  useEffect(() => {
+    audioRef.current?.setSyncOffsetMs(syncOffsetMs);
+  }, [syncOffsetMs]);
 
   // Initialize Audio Engine & MediaPipe PoseLandmarker on mount
   useEffect(() => {
@@ -422,7 +432,7 @@ export const App: React.FC = () => {
     setPhase('results');
   }, []);
 
-  const startBattle = useCallback(() => {
+  const startBattle = useCallback(async () => {
     if (cameraStatusRef.current !== 'ready' && cameraStatusRef.current !== 'demo') {
       void requestCamera();
       return;
@@ -433,8 +443,8 @@ export const App: React.FC = () => {
     const audio = audioRef.current;
     if (!audio) return;
     audio.stop();
-    audio.ensureContext();
     audio.setBeatClick(beatClick);
+    audio.setSyncOffsetMs(syncOffsetMs);
 
     // Reset player stats & battle state
     p1StatsRef.current = createInitialStats(1);
@@ -442,12 +452,12 @@ export const App: React.FC = () => {
     setP1Stats({ ...p1StatsRef.current });
     setP2Stats({ ...p2StatsRef.current });
 
-    const trackOffset = customTrack ? customTrack.beatOffsetSec : 0;
     const chart = generateBeatChart(
       songDurationRef.current,
       effectiveBpmRef.current,
       densityRef.current,
-      trackOffset
+      beatOffsetSec,
+      scaledBeatTimes
     );
     notesRef.current = chart;
     setNotesState(chart);
@@ -465,8 +475,8 @@ export const App: React.FC = () => {
     }));
     snapshotScheduleRef.current = slots;
 
-    // Start BPM-locked AudioContext count-in (3 - 2 - 1 - DANCE! -> Beat 0 seamlessly)
-    countInRef.current = audio.startBattleWithCountIn(
+    // Await running AudioContext FIRST, then schedule BPM-locked count-in -> Beat 0 seamlessly!
+    countInRef.current = await audio.startBattleWithCountIn(
       effectiveBpmRef.current,
       customTrack,
       densityRef.current === 'remix'
@@ -475,7 +485,7 @@ export const App: React.FC = () => {
     setCountdownVal(3);
     phaseRef.current = 'countdown';
     setPhase('countdown');
-  }, [beatClick, customTrack, requestCamera]);
+  }, [beatClick, beatOffsetSec, customTrack, requestCamera, scaledBeatTimes, syncOffsetMs]);
 
   const stopToLobby = useCallback(() => {
     audioRef.current?.stop();
@@ -491,7 +501,7 @@ export const App: React.FC = () => {
       audio.stop();
       setPreviewPlaying(false);
     } else {
-      audio.startTrack(activeBpm, customTrack, density === 'remix');
+      void audio.startTrack(activeBpm, customTrack, density === 'remix');
       setPreviewPlaying(true);
     }
   }, [activeBpm, customTrack, density, previewPlaying]);
@@ -591,7 +601,7 @@ export const App: React.FC = () => {
 
       // 1. Acquire Poses (Real MediaPipe PoseLandmarker OR Virtual Demo Dancers)
       if (cameraStatusRef.current === 'demo') {
-        const demoTime = nowMs * 0.001;
+        const demoTime = isPlaying || isCountingIn ? rawElapsed : nowMs * 0.001;
         const p1Lead = Math.min(1.0, poseIntervalSec * 0.72);
         const p2Lead = Math.min(0.85, poseIntervalSec * 0.62);
         const p1TargetPose: PoseId | null = upcomingNote
@@ -1038,6 +1048,28 @@ export const App: React.FC = () => {
                   CLICK {beatClick ? 'ON' : 'OFF'}
                 </button>
 
+                <div className="sync-stepper" title="Adjust audio-visual sync for Bluetooth speakers or headphones">
+                  <button
+                    type="button"
+                    className="sync-step-btn"
+                    onClick={() => setSyncOffsetMs((v) => Math.max(-200, v - 25))}
+                    aria-label="Decrease audio sync offset"
+                  >
+                    -
+                  </button>
+                  <span className="sync-step-val">
+                    SYNC {syncOffsetMs > 0 ? `+${syncOffsetMs}` : syncOffsetMs}ms
+                  </span>
+                  <button
+                    type="button"
+                    className="sync-step-btn"
+                    onClick={() => setSyncOffsetMs((v) => Math.min(200, v + 25))}
+                    aria-label="Increase audio sync offset"
+                  >
+                    +
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   className="chip-btn upload"
@@ -1101,7 +1133,7 @@ export const App: React.FC = () => {
                     onClick={() => {
                       setDensity(opt.id);
                       if (previewPlaying) {
-                        audioRef.current?.startTrack(activeBpm, customTrack, opt.id === 'remix');
+                        void audioRef.current?.startTrack(activeBpm, customTrack, opt.id === 'remix');
                       }
                     }}
                   >
@@ -1153,7 +1185,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="btn-start-battle"
-                onClick={startBattle}
+                onClick={() => void startBattle()}
               >
                 <Play size={20} fill="currentColor" />
                 START {mode === '2p' ? 'BATTLE' : 'PRACTICE'}
@@ -1184,6 +1216,7 @@ export const App: React.FC = () => {
           bpm={activeBpm}
           density={density}
           beatOffsetSec={beatOffsetSec}
+          beatTimes={scaledBeatTimes}
           isActive={phase === 'countdown' || phase === 'playing'}
           getClock={getBeatBarClock}
         />
@@ -1198,7 +1231,7 @@ export const App: React.FC = () => {
           snapshots={snapshots}
           trackLabel={trackLabel}
           bpm={activeBpm}
-          onRematch={startBattle}
+          onRematch={() => void startBattle()}
           onBackToLobby={stopToLobby}
         />
       )}

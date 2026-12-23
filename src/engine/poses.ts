@@ -425,10 +425,34 @@ export function generateBeatChart(
   durationSec: number,
   bpm: BpmOption | number,
   density: PoseDensity = 'fast',
-  beatOffsetSec = 0
+  beatOffsetSec = 0,
+  beatTimes?: number[]
 ): BeatNote[] {
   const beatDur = 60 / bpm;
   const endTime = Math.max(8, durationSec - 0.6);
+
+  // Resolve any integer or fractional beatIndex (e.g. 13.5 for syncopation) to exact song time!
+  // Uses real DP-tracked beatTimes for custom MP3s (zero drift!) or exact beatDur grid for synth.
+  const resolveBeatTime = (beatIndex: number): number => {
+    if (beatTimes && beatTimes.length >= 2) {
+      const baseIdx = Math.floor(beatIndex);
+      const frac = beatIndex - baseIdx;
+      if (baseIdx >= 0 && baseIdx < beatTimes.length) {
+        const t0 = beatTimes[baseIdx];
+        if (frac < 1e-4) return t0;
+        const t1 =
+          baseIdx + 1 < beatTimes.length
+            ? beatTimes[baseIdx + 1]
+            : t0 + beatDur;
+        return t0 + frac * (t1 - t0);
+      }
+      if (baseIdx >= beatTimes.length) {
+        const last = beatTimes[beatTimes.length - 1];
+        return last + (beatIndex - (beatTimes.length - 1)) * beatDur;
+      }
+    }
+    return beatOffsetSec + beatIndex * beatDur;
+  };
 
   const sequencePool: PoseId[] = [
     'hands_up',
@@ -494,7 +518,7 @@ export function generateBeatChart(
 
   if (density === 'remix') {
     // Special Mode: Bar-by-bar dynamic arrangement with syncopation (.5 beats) + breather/half-time breaks!
-    const maxBar = Math.ceil((endTime - beatOffsetSec) / (beatDur * 4)) + 1;
+    const maxBar = Math.ceil((endTime - beatOffsetSec) / (beatDur * 4)) + 2;
 
     for (let bar = 1; bar <= maxBar; bar++) {
       const section = getRemixSectionForBar(bar);
@@ -503,29 +527,24 @@ export function generateBeatChart(
 
       switch (section) {
         case 'groove':
-          // Groovy 2-beat pulse + cheeky off-beat pickup on 3.5 in the 2nd bar!
           offsets = slotInCycle === 0 ? [0, 2] : [0, 2, 3.5];
           break;
         case 'syncopate':
-          // Funky syncopation (คร่อมจังหวะ) locked to 8th-note off-beats!
           offsets =
             slotInCycle === 2
               ? [0, 1, 1.5, 2.5, 3]
               : [0, 0.5, 1.5, 2.5, 3.5];
           break;
         case 'breathe':
-          // Full breather / filter build-up bar — ZERO poses so players catch their breath!
           offsets = [];
           break;
         case 'drop':
-          // Explosive syncopated Overdrive Drop!
           offsets =
             slotInCycle === 5
               ? [0, 0.5, 1, 2, 2.5, 3, 3.5]
               : [0, 1, 1.5, 2, 2.5, 3.5];
           break;
         case 'halftime':
-          // Half-time chill rest: 1 dramatic heroic pose on Beat 1, then 3 beats of breathing space!
           offsets = [0];
           break;
       }
@@ -533,7 +552,7 @@ export function generateBeatChart(
       for (let i = 0; i < offsets.length; i++) {
         const offsetInBar = offsets[i];
         const beatIndex = bar * 4 + offsetInBar;
-        const hitTime = beatOffsetSec + beatIndex * beatDur;
+        const hitTime = resolveBeatTime(beatIndex);
         if (hitTime > endTime) break;
 
         const isSyncopated = Math.abs(offsetInBar % 1) > 0.01;
@@ -564,12 +583,14 @@ export function generateBeatChart(
   const startBeat = 4;
   let beatIndex = startBeat;
 
-  while (beatOffsetSec + beatIndex * beatDur <= endTime) {
+  while (true) {
+    const hitTime = resolveBeatTime(beatIndex);
+    if (hitTime > endTime) break;
     const poseId = pickPose(beatsPerPose >= 2, density !== 'normal');
     notes.push({
       id: id++,
       poseId,
-      hitTime: beatOffsetSec + beatIndex * beatDur,
+      hitTime,
       beatIndex,
       isSyncopated: false,
       evaluatedP1: false,

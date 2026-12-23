@@ -23,101 +23,200 @@ function midiToFreq(midi: number): number {
 }
 
 /**
- * Analyzes a decoded AudioBuffer to estimate both its BPM and exact first-beat phase offset (beatOffsetSec).
- * Emphasizes low-frequency kick/snare transients via a fast one-pole lowpass before onset flux calculation.
+ * Dynamic-Programming Beat Tracker (Ellis-style) on decoded AudioBuffer.
+ * 1) Extracts high-resolution (~172fps) dual-band percussive onset flux (kick low-band + snare transient band)
+ * 2) Estimates sub-frame accurate float BPM using multi-harmonic comb autocorrelation + parabolic peak fit
+ * 3) Runs dynamic programming to locate the EXACT timestamp of every real beat in the track (zero drift!)
  */
-function analyzeTrackBeatGrid(buffer: AudioBuffer): { bpm: number; beatOffsetSec: number } {
+function analyzeTrackBeatGrid(buffer: AudioBuffer): {
+  bpm: number;
+  beatOffsetSec: number;
+  beatTimes: number[];
+} {
   const sampleRate = buffer.sampleRate;
   const ch0 = buffer.getChannelData(0);
   const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
-  // Analyze up to first 60 seconds for accuracy & speed
-  const maxSamples = Math.min(ch0.length, sampleRate * 60);
-  const hop = 512;
+  const maxSamples = Math.min(ch0.length, sampleRate * 125); // up to ~2 minutes
+  const hop = 256;
   const frameCount = Math.floor(maxSamples / hop);
-  if (frameCount < 100) return { bpm: 120, beatOffsetSec: 0 };
+  if (frameCount < 160) {
+    return { bpm: 120, beatOffsetSec: 0, beatTimes: [] };
+  }
 
-  // Low-pass filter (~220Hz) to isolate kick drum & bass transients
-  const rc = 1 / (2 * Math.PI * 220);
+  // Dual-band filter: lowpass (~180Hz) for kick drum + high-mid diff for snare/clap attack
+  const rcLow = 1 / (2 * Math.PI * 180);
   const dt = 1 / sampleRate;
-  const alpha = dt / (rc + dt);
+  const alphaLow = dt / (rcLow + dt);
   let lp = 0;
+  let prevSample = 0;
 
-  const energies = new Float32Array(frameCount);
+  const lowEnv = new Float32Array(frameCount);
+  const highEnv = new Float32Array(frameCount);
+
   for (let i = 0; i < frameCount; i++) {
-    let sum = 0;
+    let sumLow = 0;
+    let sumHigh = 0;
     const offset = i * hop;
     for (let j = 0; j < hop; j++) {
       const raw = ch1 ? 0.5 * (ch0[offset + j] + ch1[offset + j]) : ch0[offset + j];
-      lp += alpha * (raw - lp);
-      sum += lp * lp;
+      lp += alphaLow * (raw - lp);
+      const hp = raw - prevSample;
+      prevSample = raw;
+      sumLow += lp * lp;
+      sumHigh += hp * hp;
     }
-    energies[i] = Math.sqrt(sum / hop);
+    lowEnv[i] = Math.sqrt(sumLow / hop);
+    highEnv[i] = Math.sqrt(sumHigh / hop);
   }
 
-  // Half-wave rectified onset flux
+  // Combined percussive onset flux with local mean subtraction
   const onset = new Float32Array(frameCount);
   let maxOnset = 1e-6;
   for (let i = 1; i < frameCount; i++) {
-    const diff = Math.max(0, energies[i] - energies[i - 1]);
-    onset[i] = diff;
-    if (diff > maxOnset) maxOnset = diff;
+    const lowFlux = Math.max(0, lowEnv[i] - lowEnv[i - 1]);
+    const highFlux = Math.max(0, highEnv[i] - highEnv[i - 1]);
+    const combined = lowFlux * 0.72 + highFlux * 0.28;
+    onset[i] = combined;
+    if (combined > maxOnset) maxOnset = combined;
   }
   for (let i = 0; i < frameCount; i++) {
     onset[i] /= maxOnset;
   }
 
   const fps = sampleRate / hop;
-  const minBpm = 90;
-  const maxBpm = 185;
-  const minLag = Math.floor((60 / maxBpm) * fps);
-  const maxLag = Math.ceil((60 / minBpm) * fps);
+  const minBpm = 88;
+  const maxBpm = 186;
+  const minLag = Math.max(4, Math.floor((60 / maxBpm) * fps));
+  const maxLag = Math.min(Math.floor(frameCount / 3), Math.ceil((60 / minBpm) * fps));
 
-  let bestLag = Math.round((60 / 120) * fps);
-  let bestScore = -1;
-
-  for (let lag = minLag; lag <= maxLag; lag++) {
+  // Autocorrelation over first ~45s for fast, clean global tempo estimate
+  const tempoFrames = Math.min(frameCount, Math.floor(45 * fps));
+  const ac = new Float32Array(maxLag + 2);
+  for (let lag = minLag; lag <= maxLag + 1; lag++) {
     let corr = 0;
-    for (let i = 0; i < frameCount - lag; i++) {
+    for (let i = 0; i < tempoFrames - lag; i++) {
       corr += onset[i] * onset[i + lag];
     }
-    // Gentle Gaussian tempo prior around 128 BPM to avoid half-tempo octave errors
-    const candidateBpm = (60 * fps) / lag;
-    const prior = Math.exp(-0.5 * Math.pow((candidateBpm - 128) / 42, 2));
-    const score = corr * (0.72 + 0.28 * prior);
+    ac[lag] = corr / Math.max(1, tempoFrames - lag);
+  }
+
+  // Score candidate lags with harmonic reinforcement (1x + 0.5*2x) and mild 125 BPM tempo prior
+  let bestLag = Math.round((60 / 120) * fps);
+  let bestScore = -1;
+  const scores = new Float32Array(maxLag + 2);
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let harmonic = ac[lag];
+    if (lag * 2 <= maxLag) harmonic += 0.5 * ac[lag * 2];
+    const candBpm = (60 * fps) / lag;
+    const prior = Math.exp(-0.5 * Math.pow((candBpm - 126) / 44, 2));
+    const score = harmonic * (0.76 + 0.24 * prior);
+    scores[lag] = score;
     if (score > bestScore) {
       bestScore = score;
       bestLag = lag;
     }
   }
 
-  const bpm = Math.max(minBpm, Math.min(maxBpm, Math.round((60 * fps) / bestLag)));
-  const beatDurSec = 60 / bpm;
-
-  // Estimate exact beat phase offset in [0, beatDurSec) by maximizing onset energy on beat grid ticks
-  const phaseSteps = 48;
-  let bestPhase = 0;
-  let bestPhaseEnergy = -1;
-  const totalSec = frameCount / fps;
-
-  for (let p = 0; p < phaseSteps; p++) {
-    const phaseSec = (p / phaseSteps) * beatDurSec;
-    let energySum = 0;
-    for (let t = phaseSec; t < totalSec; t += beatDurSec) {
-      const idx = Math.round(t * fps);
-      if (idx >= 1 && idx < frameCount - 1) {
-        // 3-frame window around grid tick for crisp transient capture
-        energySum += onset[idx] + 0.5 * onset[idx - 1] + 0.5 * onset[idx + 1];
-      }
-    }
-    if (energySum > bestPhaseEnergy) {
-      bestPhaseEnergy = energySum;
-      bestPhase = phaseSec;
+  // Parabolic interpolation around bestLag for sub-frame float BPM precision!
+  let refinedLag = bestLag;
+  if (bestLag > minLag && bestLag < maxLag) {
+    const y0 = scores[bestLag - 1];
+    const y1 = scores[bestLag];
+    const y2 = scores[bestLag + 1];
+    const denom = y0 - 2 * y1 + y2;
+    if (Math.abs(denom) > 1e-9) {
+      const shift = Math.max(-0.5, Math.min(0.5, (0.5 * (y0 - y2)) / denom));
+      refinedLag = bestLag + shift;
     }
   }
 
+  const floatBpm = Math.max(minBpm, Math.min(maxBpm, (60 * fps) / refinedLag));
+  const periodFrames = (60 / floatBpm) * fps;
+
+  // Dynamic Programming beat tracker: finds exact beat frames locked to real musical onsets
+  const dp = new Float32Array(frameCount);
+  const backptr = new Int32Array(frameCount);
+  backptr.fill(-1);
+
+  const tightness = 6.5; // Keeps beats tightly locked to period while allowing subtle real-music expressiveness
+  const tauMin = Math.max(4, Math.round(periodFrames * 0.72));
+  const tauMax = Math.round(periodFrames * 1.32);
+
+  // Precompute transition penalty table
+  const penalty = new Float32Array(tauMax + 1);
+  for (let tau = tauMin; tau <= tauMax; tau++) {
+    const r = Math.log(tau / periodFrames);
+    penalty[tau] = tightness * r * r;
+  }
+
+  for (let t = 0; t < frameCount; t++) {
+    // Local 3-frame smoothed onset strength for crisp peak locking
+    const localOnset =
+      onset[t] +
+      (t > 0 ? 0.35 * onset[t - 1] : 0) +
+      (t < frameCount - 1 ? 0.35 * onset[t + 1] : 0);
+
+    let bestPrev = -1;
+    let bestVal = localOnset;
+
+    if (t >= tauMin) {
+      const maxLook = Math.min(t, tauMax);
+      bestVal = -1e9;
+      for (let tau = tauMin; tau <= maxLook; tau++) {
+        const prevIdx = t - tau;
+        const val = dp[prevIdx] - penalty[tau];
+        if (val > bestVal) {
+          bestVal = val;
+          bestPrev = prevIdx;
+        }
+      }
+      bestVal += localOnset;
+    }
+
+    dp[t] = bestVal;
+    backptr[t] = bestPrev;
+  }
+
+  // Backtrack from strongest ending beat in last 2 beat periods
+  let endIdx = frameCount - 1;
+  let endBest = -1e9;
+  const tailStart = Math.max(0, frameCount - Math.ceil(periodFrames * 2));
+  for (let t = tailStart; t < frameCount; t++) {
+    if (dp[t] > endBest) {
+      endBest = dp[t];
+      endIdx = t;
+    }
+  }
+
+  const beatFrames: number[] = [];
+  let cur = endIdx;
+  while (cur >= 0) {
+    beatFrames.push(cur);
+    cur = backptr[cur];
+  }
+  beatFrames.reverse();
+
+  // Convert frames to timestamps & ensure coverage from start to end of track
+  const beatTimes: number[] = beatFrames.map((f) => f / fps);
+  const beatDurSec = 60 / floatBpm;
+
+  // Back-fill beats before the first DP beat if DP started late due to quiet intro
+  while (beatTimes.length > 0 && beatTimes[0] - beatDurSec >= 0.02) {
+    beatTimes.unshift(beatTimes[0] - beatDurSec);
+  }
+  // Forward-fill to track duration if needed
+  const totalSec = buffer.duration;
+  while (beatTimes.length > 0 && beatTimes[beatTimes.length - 1] + beatDurSec < totalSec) {
+    beatTimes.push(beatTimes[beatTimes.length - 1] + beatDurSec);
+  }
+
+  const beatOffsetSec = beatTimes.length > 0 ? beatTimes[0] % beatDurSec : 0;
+
   return {
-    bpm,
-    beatOffsetSec: Math.round(bestPhase * 1000) / 1000
+    bpm: Math.round(floatBpm * 10) / 10,
+    beatOffsetSec: Math.round(beatOffsetSec * 1000) / 1000,
+    beatTimes
   };
 }
 
@@ -132,6 +231,8 @@ export class DanceAudioEngine {
   private isPlaying = false;
   private bpm: number = 120;
   private beatOffsetSec = 0;
+  private activeBeatTimes: number[] = [];
+  private playbackRate = 1;
   private syncOffsetSec = 0; // User-configurable latency offset (e.g., Bluetooth headphones)
   private startTimeCtx = 0;
   private currentStep = 0;
@@ -148,7 +249,7 @@ export class DanceAudioEngine {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : 0.88;
@@ -175,6 +276,18 @@ export class DanceAudioEngine {
       void this.ctx.resume();
     }
     return this.ctx;
+  }
+
+  public async ensureRunning(): Promise<AudioContext> {
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      try {
+        await ctx.resume();
+      } catch {
+        // Ignore resume failure if blocked outside gesture
+      }
+    }
+    return ctx;
   }
 
   private createNoiseBuffer(ctx: AudioContext): AudioBuffer {
@@ -207,50 +320,63 @@ export class DanceAudioEngine {
   }
 
   public async decodeTrackFile(file: File): Promise<CustomTrackInfo> {
-    const ctx = this.ensureContext();
+    const ctx = await this.ensureRunning();
     const arrayBuffer = await file.arrayBuffer();
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-    const { bpm, beatOffsetSec } = analyzeTrackBeatGrid(audioBuffer);
+    const { bpm, beatOffsetSec, beatTimes } = analyzeTrackBeatGrid(audioBuffer);
     return {
       name: file.name.replace(/\.[^/.]+$/, ''),
       durationSec: audioBuffer.duration,
       detectedBpm: bpm,
       beatOffsetSec,
+      beatTimes,
       buffer: audioBuffer
     };
   }
 
   /**
+   * Computes playbackRate when matching a custom MP3 track to a chosen BPM.
+   * Keeps rate=1 when targetBpm matches detectedBpm; scales cleanly when user overrides BPM!
+   */
+  public static computePlaybackRate(
+    targetBpm: number,
+    customTrack?: CustomTrackInfo | null
+  ): number {
+    if (!customTrack || customTrack.detectedBpm <= 0) return 1;
+    const ratio = targetBpm / customTrack.detectedBpm;
+    if (Math.abs(ratio - 1) < 0.015) return 1;
+    return Math.max(0.65, Math.min(1.55, ratio));
+  }
+
+  /**
    * Starts music immediately (used for lobby preview).
    */
-  public startTrack(
+  public async startTrack(
     bpm: number,
     customTrack?: CustomTrackInfo | null,
     remixMode = false
-  ): void {
-    this.startScheduledTrack(bpm, customTrack, 0, remixMode);
+  ): Promise<void> {
+    await this.startScheduledTrack(bpm, customTrack, 0, remixMode);
   }
 
   /**
    * Starts a BPM-locked battle with a sample-accurate AudioContext count-in!
-   * Schedules 3 - 2 - 1 - DANCE! right on the exact beat grid leading seamlessly into Beat 0.
-   * Returns the count-in duration in seconds so the UI can mirror exact beat countdown numbers.
+   * Awaits AudioContext.resume() FIRST so ctx.currentTime is actively advancing before scheduling.
    */
-  public startBattleWithCountIn(
+  public async startBattleWithCountIn(
     bpm: number,
     customTrack?: CustomTrackInfo | null,
     remixMode = false
-  ): { countInSec: number; beatsPerCount: number; beatDur: number } {
+  ): Promise<{ countInSec: number; beatsPerCount: number; beatDur: number; playbackRate: number }> {
     const beatDur = 60 / bpm;
     // At >=155 BPM use 2 beats per countdown number so 3-2-1-DANCE! feels natural and never rushed
     const beatsPerCount = bpm >= 155 ? 2 : 1;
     const countInBeats = 4 * beatsPerCount;
     const countInSec = countInBeats * beatDur;
 
-    this.startScheduledTrack(bpm, customTrack, countInSec, remixMode);
+    const playbackRate = await this.startScheduledTrack(bpm, customTrack, countInSec, remixMode);
 
     // Schedule sample-accurate countdown tones + subtle count-in clicks on AudioContext clock
-    const ctx = this.ensureContext();
     const musicStart = this.startTimeCtx;
     const countStart = musicStart - countInSec;
 
@@ -266,40 +392,46 @@ export class DanceAudioEngine {
       }
     }
 
-    return { countInSec, beatsPerCount, beatDur };
+    return { countInSec, beatsPerCount, beatDur, playbackRate };
   }
 
-  private startScheduledTrack(
+  private async startScheduledTrack(
     bpm: number,
     customTrack: CustomTrackInfo | null | undefined,
     delaySec: number,
     remixMode: boolean
-  ): void {
+  ): Promise<number> {
     this.stop();
-    const ctx = this.ensureContext();
+    const ctx = await this.ensureRunning();
     this.bpm = bpm;
-    this.beatOffsetSec = customTrack ? customTrack.beatOffsetSec : 0;
     this.remixMode = remixMode;
+    this.playbackRate = DanceAudioEngine.computePlaybackRate(bpm, customTrack);
+    this.beatOffsetSec = customTrack ? customTrack.beatOffsetSec / this.playbackRate : 0;
+    this.activeBeatTimes = customTrack
+      ? customTrack.beatTimes.map((t) => t / this.playbackRate)
+      : [];
     this.isPlaying = true;
 
-    // Give AudioContext 80ms headroom so initial beats never schedule in the past
-    const leadHeadroom = 0.08;
+    // 100ms headroom guarantees the very first beat & countdown tick never fire late
+    const leadHeadroom = 0.1;
     this.startTimeCtx = ctx.currentTime + leadHeadroom + delaySec;
 
     if (customTrack && this.musicGain) {
       const source = ctx.createBufferSource();
       source.buffer = customTrack.buffer;
+      source.playbackRate.value = this.playbackRate;
       source.connect(this.musicGain);
       source.start(this.startTimeCtx);
       this.customSource = source;
 
-      // Optional beat click layer for custom MP3 tracks synced to detected beatOffsetSec
       this.currentStep = 0;
-      this.schedulerTimer = window.setInterval(() => this.scheduleCustomTrackClicks(), 25);
+      this.schedulerTimer = window.setInterval(() => this.scheduleCustomTrackClicks(), 20);
     } else {
       this.currentStep = 0;
-      this.schedulerTimer = window.setInterval(() => this.scheduleSynthLoop(), 20);
+      this.schedulerTimer = window.setInterval(() => this.scheduleSynthLoop(), 18);
     }
+
+    return this.playbackRate;
   }
 
   public stop(): void {
@@ -321,29 +453,65 @@ export class DanceAudioEngine {
 
   private getOutputLatencySec(): number {
     if (!this.ctx) return 0;
-    const raw = (this.ctx.baseLatency || 0) + ((this.ctx as AudioContext & { outputLatency?: number }).outputLatency || 0);
+    const raw =
+      (this.ctx.baseLatency || 0) +
+      ((this.ctx as AudioContext & { outputLatency?: number }).outputLatency || 0);
     return Math.max(0, Math.min(0.25, raw));
   }
 
   /**
-   * Returns exact elapsed seconds relative to Beat 0 of the track (negative during count-in),
-   * compensated for AudioContext output latency and optional user sync offset.
+   * Returns the EXACT hardware-synchronized playback position in seconds relative to Beat 0
+   * (negative during count-in), using W3C getOutputTimestamp() interpolated smoothly at 60/120fps!
    */
   public getElapsedSec(): number {
     if (!this.isPlaying || !this.ctx) return 0;
-    return this.ctx.currentTime - this.startTimeCtx - this.getOutputLatencySec() - this.syncOffsetSec;
+
+    // Hardware audio-visual sync timestamp (exact audio frame currently exiting speakers)
+    const ts = this.ctx.getOutputTimestamp?.();
+    if (ts && ts.contextTime && ts.contextTime > 0 && ts.performanceTime && ts.performanceTime > 0) {
+      const deltaPerfSec = (performance.now() - ts.performanceTime) / 1000;
+      // Guard against stale timestamp if tab was backgrounded
+      if (deltaPerfSec >= -0.05 && deltaPerfSec <= 0.25) {
+        const heardCtxTime = ts.contextTime + deltaPerfSec;
+        return heardCtxTime - this.startTimeCtx - this.syncOffsetSec;
+      }
+    }
+
+    return (
+      this.ctx.currentTime -
+      this.startTimeCtx -
+      this.getOutputLatencySec() -
+      this.syncOffsetSec
+    );
   }
 
   /**
-   * Returns 0..1 beat pulse strictly locked to every integer beat of the active BPM and beatOffsetSec.
+   * Returns 0..1 beat pulse strictly locked to every real beat (DP beatTimes for MP3, exact BPM grid for synth).
    */
   public getBeatPulse(): number {
     if (!this.isPlaying) return 0;
-    const elapsed = this.getElapsedSec() - this.beatOffsetSec;
+    const elapsed = this.getElapsedSec();
+
+    if (this.activeBeatTimes.length >= 2 && elapsed >= this.activeBeatTimes[0]) {
+      // Binary search for surrounding real beats in MP3
+      let lo = 0;
+      let hi = this.activeBeatTimes.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (this.activeBeatTimes[mid] <= elapsed) lo = mid;
+        else hi = mid - 1;
+      }
+      const t0 = this.activeBeatTimes[lo];
+      const t1 = this.activeBeatTimes[lo + 1] ?? t0 + 60 / this.bpm;
+      const beatPos = Math.max(0, Math.min(1, (elapsed - t0) / Math.max(0.1, t1 - t0)));
+      return Math.pow(Math.max(0, 1 - beatPos * 3.2), 2);
+    }
+
+    const adj = elapsed - this.beatOffsetSec;
     const beatDur = 60 / this.bpm;
-    const rawPhase = (elapsed / beatDur) % 1;
+    const rawPhase = (adj / beatDur) % 1;
     const beatPos = rawPhase < 0 ? rawPhase + 1 : rawPhase;
-    return Math.pow(Math.max(0, 1 - beatPos * 3.0), 2);
+    return Math.pow(Math.max(0, 1 - beatPos * 3.2), 2);
   }
 
   public getVisualizerBars(count = 24): number[] {
@@ -363,8 +531,21 @@ export class DanceAudioEngine {
   private scheduleCustomTrackClicks(): void {
     if (!this.isPlaying || !this.ctx) return;
     if (!this.beatClickEnabled) return;
-    const beatDur = 60 / this.bpm;
     const lookahead = 0.14;
+
+    if (this.activeBeatTimes.length > 0) {
+      while (this.currentStep < this.activeBeatTimes.length) {
+        const beatTime = this.startTimeCtx + this.activeBeatTimes[this.currentStep];
+        if (beatTime >= this.ctx.currentTime + lookahead) break;
+        if (beatTime >= this.ctx.currentTime - 0.02) {
+          this.playMetronomeClick(beatTime, this.currentStep % 4 === 0);
+        }
+        this.currentStep++;
+      }
+      return;
+    }
+
+    const beatDur = 60 / this.bpm;
     while (true) {
       const beatTime = this.startTimeCtx + this.beatOffsetSec + this.currentStep * beatDur;
       if (beatTime >= this.ctx.currentTime + lookahead) break;
@@ -425,7 +606,15 @@ export class DanceAudioEngine {
         if (stepInBar === 0) {
           this.playChordStab(time, [rootMidi, rootMidi + 4, rootMidi + 7, rootMidi + 12], stepDur * 10);
         }
-        if (stepInBar === 0 || stepInBar === 8 || stepInBar === 10 || stepInBar === 12 || stepInBar === 13 || stepInBar === 14 || stepInBar === 15) {
+        if (
+          stepInBar === 0 ||
+          stepInBar === 8 ||
+          stepInBar === 10 ||
+          stepInBar === 12 ||
+          stepInBar === 13 ||
+          stepInBar === 14 ||
+          stepInBar === 15
+        ) {
           this.playSnare(time);
         }
         if (stepInBar % 2 === 0) {
@@ -455,8 +644,14 @@ export class DanceAudioEngine {
       }
 
       if (section === 'syncopate') {
-        // SYNCOPATE (คร่อมจังหวะ!): Punchy funky kicks & off-beat synth stabs right on the .5 upbeats!
-        if (stepInBar === 0 || stepInBar === 4 || stepInBar === 6 || stepInBar === 10 || stepInBar === 12) {
+        // SYNCOPATE (คร่อมจังหวะ!): Punchy kicks & off-beat synth stabs right on the .5 upbeats!
+        if (
+          stepInBar === 0 ||
+          stepInBar === 4 ||
+          stepInBar === 6 ||
+          stepInBar === 10 ||
+          stepInBar === 12
+        ) {
           this.playKick(time, stepInBar % 4 === 0 ? 1.0 : 0.78);
         }
         if (stepInBar === 4 || stepInBar === 12 || stepInBar === 14) {
@@ -465,11 +660,20 @@ export class DanceAudioEngine {
         if (stepInBar % 2 === 0) {
           this.playHiHat(time, stepInBar % 4 === 2, 0.16);
         }
-        // Highlight off-beat syncopated stabs on steps 2, 6, 10, 14 (& of each beat!)
-        if (stepInBar === 0 || stepInBar === 2 || stepInBar === 6 || stepInBar === 10 || stepInBar === 14) {
+        if (
+          stepInBar === 0 ||
+          stepInBar === 2 ||
+          stepInBar === 6 ||
+          stepInBar === 10 ||
+          stepInBar === 14
+        ) {
           this.playChordStab(time, [rootMidi, rootMidi + 7, rootMidi + 12], stepDur * 1.4);
           const midi = bassSeq[(barIndex * 4 + Math.floor(stepInBar / 4)) % bassSeq.length];
-          this.playBass(time, midiToFreq(midi + (stepInBar % 4 === 2 ? 12 : 0)), stepDur * 1.45);
+          this.playBass(
+            time,
+            midiToFreq(midi + (stepInBar % 4 === 2 ? 12 : 0)),
+            stepDur * 1.45
+          );
         }
         const arpMidi = arpSeq[(barIndex * 4 + stepInBar) % arpSeq.length];
         if (stepInBar % 2 === 0) {
@@ -479,7 +683,7 @@ export class DanceAudioEngine {
       }
 
       if (section === 'drop') {
-        // OVERDRIVE DROP: Maximum hype! Heavy 4-on-floor kick + syncopated laser stabs + blazing 16th arp!
+        // OVERDRIVE DROP: Heavy 4-on-floor kick + syncopated laser stabs + blazing 16th arp!
         if (stepInBar % 4 === 0 || stepInBar === 14) {
           this.playKick(time, stepInBar === 0 ? 1.18 : 1.0);
         }
@@ -494,33 +698,39 @@ export class DanceAudioEngine {
         if (stepInBar % 2 === 0) {
           const noteIdx = barIndex * 4 + Math.floor(stepInBar / 4);
           const midi = bassSeq[noteIdx % bassSeq.length];
-          this.playBass(time, midiToFreq(midi + (stepInBar % 4 === 2 ? 12 : 0)), stepDur * 1.5);
+          this.playBass(
+            time,
+            midiToFreq(midi + (stepInBar % 4 === 2 ? 12 : 0)),
+            stepDur * 1.5
+          );
         }
-        if (stepInBar === 0 || stepInBar === 2 || stepInBar === 8 || stepInBar === 10 || stepInBar === 14) {
+        if (
+          stepInBar === 0 ||
+          stepInBar === 2 ||
+          stepInBar === 8 ||
+          stepInBar === 10 ||
+          stepInBar === 14
+        ) {
           this.playChordStab(time, [rootMidi, rootMidi + 7, rootMidi + 12], stepDur * 1.6);
         }
         const arpMidi = arpSeq[(barIndex * 4 + stepInBar) % arpSeq.length] + 12;
         this.playArp(time, midiToFreq(arpMidi), stepDur * 0.85);
         return;
       }
-      // 'groove' falls through to the clean 4/4 groove below (plus upbeat pickup stab on step 14!)
+
+      // 'groove' falls through to clean 4/4 groove + upbeat pickup stab on step 14
       if (stepInBar === 14) {
         this.playChordStab(time, [rootMidi, rootMidi + 7, rootMidi + 12], stepDur * 1.3);
       }
     }
 
     // ---- STANDARD CLEAN 4/4 ARCADE GROOVE ----
-    // 1. Rock-solid 4-on-the-floor EDM kick strictly on every integer beat (steps 0, 4, 8, 12)
     if (stepInBar % 4 === 0) {
       this.playKick(time, stepInBar === 0 ? 1.05 : 0.92);
     }
-
-    // 2. Crisp synth snare + clap strictly on beats 2 & 4 (steps 4, 12)
     if (stepInBar === 4 || stepInBar === 12) {
       this.playSnare(time);
     }
-
-    // 3. Hi-hat groove (offbeats open on 2, 6, 10, 14; crisp closed 16ths for drive)
     if (stepInBar % 4 === 2) {
       this.playHiHat(time, true, 0.18);
     } else if (stepInBar % 2 === 0) {
@@ -528,22 +738,16 @@ export class DanceAudioEngine {
     } else if (this.bpm >= 140) {
       this.playHiHat(time, false, 0.07);
     }
-
-    // 4. Driving synthwave bassline on 8th notes (accented on beats)
     if (stepInBar % 2 === 0) {
       const noteIdx = barIndex * 4 + Math.floor(stepInBar / 4);
       const midi = bassSeq[noteIdx % bassSeq.length];
       const octaveBump = stepInBar % 4 === 2 ? 12 : 0;
       this.playBass(time, midiToFreq(midi + octaveBump), stepDur * 1.65);
     }
-
-    // 5. Downbeat synth chord stab on Beat 1 & Beat 3 (steps 0, 8) so 4/4 phrase is unmistakable
     if (stepInBar === 0 || stepInBar === 8) {
       const rootMidi = bassSeq[(barIndex * 4) % bassSeq.length] + 12;
       this.playChordStab(time, [rootMidi, rootMidi + 7, rootMidi + 12], stepDur * 2.2);
     }
-
-    // 6. Neon arcade arpeggio lead
     if (this.bpm >= 160 || stepInBar % 2 === 0) {
       const arpMidi = arpSeq[(barIndex * 4 + stepInBar) % arpSeq.length];
       this.playArp(time, midiToFreq(arpMidi), stepDur * (this.bpm >= 160 ? 0.9 : 1.15));

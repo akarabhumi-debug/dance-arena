@@ -581,6 +581,42 @@ body,
   border-color: var(--magenta);
 }
 
+.sync-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.sync-step-btn {
+  width: 22px;
+  height: 24px;
+  border: none;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--cyan);
+  font-family: 'Orbitron', sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.sync-step-btn:hover {
+  background: rgba(0, 245, 255, 0.22);
+}
+
+.sync-step-val {
+  padding: 0 6px;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 11px;
+  color: var(--text-main);
+  min-width: 78px;
+  text-align: center;
+}
+
 .custom-track-pill {
   display: inline-flex;
   align-items: center;
@@ -896,6 +932,19 @@ body,
   width: 2px;
   background: rgba(0, 245, 255, 0.55);
   box-shadow: 0 0 8px rgba(0, 245, 255, 0.45);
+}
+
+.hit-center-line {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  background: linear-gradient(180deg, var(--cyan), #ffffff 50%, var(--gold));
+  transform: translateX(-50%);
+  border-radius: 2px;
+  z-index: 8;
+  pointer-events: none;
+  will-change: opacity, box-shadow;
 }
 
 .hit-zone-ring {
