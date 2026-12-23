@@ -28,6 +28,13 @@ body,
   font-family: 'Rajdhani', system-ui, -apple-system, sans-serif;
   overflow: hidden;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+button {
+  touch-action: manipulation;
 }
 
 .stage-video {
@@ -46,6 +53,7 @@ body,
   flex-direction: column;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   background:
     radial-gradient(circle at 15% 10%, rgba(0, 245, 255, 0.14), transparent 36%),
     radial-gradient(circle at 85% 10%, rgba(255, 0, 170, 0.14), transparent 36%),
@@ -59,7 +67,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 10px 20px;
+  padding: max(10px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 10px max(20px, env(safe-area-inset-left));
   background: rgba(8, 5, 22, 0.88);
   border-bottom: 1px solid rgba(0, 245, 255, 0.25);
   box-shadow: 0 4px 28px rgba(0, 0, 0, 0.45);
@@ -1411,14 +1419,47 @@ body,
   }
 }
 
+/* Desktop defaults for mobile-collapsible Lobby dock */
+.mobile-dock-bar {
+  display: none;
+}
+
+.lobby-dock-body {
+  display: contents;
+}
+
+.arena-footer {
+  padding-bottom: env(safe-area-inset-bottom);
+  height: calc(112px + env(safe-area-inset-bottom));
+}
+
 @media (max-width: 860px) {
   .arena-header {
     flex-wrap: wrap;
-    padding: 8px 12px;
+    padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+    min-height: 0;
+    gap: 8px;
+  }
+
+  .brand-block {
+    min-width: 0;
+  }
+
+  .brand-title {
+    font-size: 17px;
+  }
+
+  .brand-sub {
+    display: none;
+  }
+
+  .btn-label-desktop {
+    display: none;
   }
 
   .beat-callout {
-    width: 145px;
+    width: 132px;
+    padding: 8px 10px;
   }
 
   .results-stats-row,
@@ -1430,3 +1471,408 @@ body,
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Mobile Portrait & Small Tablets */
+@media (max-width: 768px) {
+  .arena-header {
+    gap: 6px;
+    padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
+  }
+
+  .brand-title {
+    font-size: 15px;
+    letter-spacing: 0.8px;
+  }
+
+  .header-actions {
+    gap: 6px;
+  }
+
+  .icon-btn {
+    padding: 7px 9px;
+    min-height: 34px;
+    font-size: 11px;
+  }
+
+  .mode-btn {
+    padding: 6px 9px;
+    font-size: 10px;
+  }
+
+  .lobby-quick-status {
+    order: 3;
+    width: 100%;
+    justify-content: center;
+    padding: 4px 10px;
+    gap: 6px;
+    font-size: 11px;
+  }
+
+  .lobby-quick-status .status-text {
+    font-size: 10px;
+  }
+
+  .live-scoreboard {
+    order: 3;
+    width: 100%;
+    gap: 8px;
+  }
+
+  .player-hud {
+    min-width: 72px;
+  }
+
+  .player-score-val {
+    font-size: 19px;
+  }
+
+  .combo-pill {
+    font-size: 9px;
+    padding: 1px 5px;
+  }
+
+  .timer-row {
+    font-size: 10px;
+  }
+
+  .time-left {
+    font-size: 13px;
+  }
+
+  /* Permission card fits cleanly on 360px+ phones */
+  .permission-overlay {
+    padding: 14px;
+  }
+
+  .permission-card {
+    padding: 20px 16px;
+    gap: 12px;
+  }
+
+  .permission-icon {
+    width: 58px;
+    height: 58px;
+  }
+
+  .permission-card h2 {
+    font-size: 16px;
+  }
+
+  .permission-card p {
+    font-size: 14px;
+  }
+
+  .permission-actions {
+    width: 100%;
+    flex-direction: column;
+  }
+
+  .permission-actions .btn-neon {
+    width: 100%;
+    padding: 12px 14px;
+    font-size: 12px;
+  }
+
+  /* Mobile Collapsible Lobby Dock — leaves 75%+ of camera stage unobstructed */
+  .lobby-dock {
+    bottom: 10px;
+    width: calc(100% - 16px);
+    padding: 10px 12px;
+    border-radius: 16px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .mobile-dock-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .mobile-settings-toggle {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 11px 12px;
+    border-radius: 11px;
+    border: 1px solid rgba(0, 245, 255, 0.42);
+    background: rgba(255, 255, 255, 0.07);
+    color: #ffffff;
+    font-family: 'Orbitron', sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+
+  .mobile-settings-toggle.active {
+    border-color: var(--gold);
+    background: rgba(255, 230, 0, 0.16);
+    color: var(--gold);
+  }
+
+  .mobile-start-btn {
+    padding: 11px 20px;
+    font-size: 13px;
+    border-radius: 11px;
+    flex-shrink: 0;
+  }
+
+  .lobby-dock-body {
+    display: none;
+    flex-direction: column;
+    gap: 12px;
+    max-height: 44dvh;
+    overflow-y: auto;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .lobby-dock.mobile-open .lobby-dock-body {
+    display: flex;
+  }
+
+  .lobby-dock .desktop-start-btn {
+    display: none;
+  }
+
+  .lobby-dock-cta {
+    justify-content: stretch;
+  }
+
+  .lobby-dock-cta .chip-btn {
+    width: 100%;
+    justify-content: center;
+    padding: 10px 12px;
+  }
+
+  .bpm-row {
+    gap: 6px;
+  }
+
+  .chip-btn {
+    padding: 8px 10px;
+    font-size: 10px;
+  }
+
+  .custom-track-pill {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  /* Mobile Compact Beat Bar */
+  .arena-footer {
+    height: calc(90px + env(safe-area-inset-bottom));
+  }
+
+  .beat-callout {
+    width: 106px;
+    padding: 6px 8px;
+  }
+
+  .beat-callout-label {
+    font-size: 9px;
+  }
+
+  .beat-callout-name {
+    font-size: 12px;
+    line-height: 1.15;
+  }
+
+  .beat-callout-hint {
+    display: none;
+  }
+
+  .beat-dot {
+    width: 6px;
+    height: 6px;
+  }
+
+  .hit-zone-ring {
+    width: 62px;
+    height: 66px;
+  }
+
+  .beat-note-card {
+    width: 56px;
+    height: 64px;
+    padding: 3px;
+  }
+
+  .beat-note-card .pose-svg {
+    width: 38px;
+    height: 38px;
+  }
+
+  .beat-note-label {
+    font-size: 8px;
+  }
+
+  .beat-idle-message {
+    font-size: 10px;
+    padding-left: 96px;
+    padding-right: 10px;
+    text-align: left;
+  }
+
+  .countdown-sub {
+    font-size: 12px;
+    letter-spacing: 1px;
+    text-align: center;
+    padding: 0 16px;
+  }
+
+  /* Mobile Results Modal */
+  .results-backdrop {
+    padding: 10px;
+  }
+
+  .results-modal {
+    padding: 16px 14px;
+    max-height: 92dvh;
+  }
+
+  .results-actions .btn-neon {
+    flex: 1;
+    min-width: 130px;
+    font-size: 11px;
+    padding: 10px 12px;
+  }
+}
+
+/* Mobile Landscape (propped sideways for 2-Player Battle!) */
+@media (max-height: 520px) and (orientation: landscape) {
+  .arena-header {
+    min-height: 46px;
+    padding: 4px max(12px, env(safe-area-inset-right)) 4px max(12px, env(safe-area-inset-left));
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+
+  .brand-title {
+    font-size: 14px;
+  }
+
+  .brand-sub,
+  .btn-label-desktop {
+    display: none;
+  }
+
+  .lobby-quick-status {
+    order: 0;
+    width: auto;
+    padding: 3px 8px;
+  }
+
+  .live-scoreboard {
+    order: 0;
+    width: auto;
+  }
+
+  .player-score-val {
+    font-size: 17px;
+  }
+
+  .arena-footer {
+    height: calc(76px + env(safe-area-inset-bottom));
+  }
+
+  .beat-callout {
+    width: 112px;
+    padding: 4px 8px;
+  }
+
+  .beat-callout-hint {
+    display: none;
+  }
+
+  .hit-zone-ring {
+    width: 56px;
+    height: 60px;
+  }
+
+  .beat-note-card {
+    width: 52px;
+    height: 58px;
+  }
+
+  /* Use compact collapsible dock on landscape phones too so 2P camera view stays wide open */
+  .lobby-dock {
+    bottom: 8px;
+    width: min(560px, calc(100% - 24px));
+    padding: 8px 12px;
+    border-radius: 14px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .mobile-dock-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .mobile-settings-toggle {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 245, 255, 0.42);
+    background: rgba(255, 255, 255, 0.07);
+    color: #ffffff;
+    font-family: 'Orbitron', sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .mobile-settings-toggle.active {
+    border-color: var(--gold);
+    background: rgba(255, 230, 0, 0.16);
+    color: var(--gold);
+  }
+
+  .mobile-start-btn {
+    padding: 8px 18px;
+    font-size: 12px;
+    border-radius: 10px;
+    flex-shrink: 0;
+  }
+
+  .lobby-dock-body {
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 44dvh;
+    overflow-y: auto;
+    padding-top: 6px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .lobby-dock.mobile-open .lobby-dock-body {
+    display: flex;
+  }
+
+  .lobby-dock .desktop-start-btn {
+    display: none;
+  }
+}
+

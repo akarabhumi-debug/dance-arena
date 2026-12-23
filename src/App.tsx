@@ -6,8 +6,10 @@ import {
   Music,
   Play,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Square,
+  SwitchCamera,
   Upload,
   User,
   Users,
@@ -94,8 +96,13 @@ function detectWarmupPoseHint(landmarks: NormalizedLandmark[] | null): string {
 }
 
 export const App: React.FC = () => {
-  // Game configuration state
-  const [mode, setMode] = useState<GameMode>('2p');
+  // Game configuration state (default to SOLO on portrait mobile phones for comfortable full-body framing)
+  const [mode, setMode] = useState<GameMode>(() => {
+    if (typeof window !== 'undefined' && window.innerWidth <= 768 && window.innerHeight > window.innerWidth) {
+      return 'solo';
+    }
+    return '2p';
+  });
   const [phase, setPhase] = useState<GamePhase>('lobby');
   const [bpm, setBpm] = useState<BpmOption>(120);
   const [density, setDensity] = useState<PoseDensity>('fast');
@@ -103,6 +110,7 @@ export const App: React.FC = () => {
   const [muted, setMuted] = useState<boolean>(false);
   const [beatClick, setBeatClick] = useState<boolean>(false);
   const [syncOffsetMs, setSyncOffsetMs] = useState<number>(0);
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState<boolean>(false);
 
   // Custom local MP3 track state
   const [customTrack, setCustomTrack] = useState<CustomTrackInfo | null>(null);
@@ -113,6 +121,7 @@ export const App: React.FC = () => {
 
   // Camera & Tracker status
   const [cameraStatus, setCameraStatus] = useState<CameraStatus>('idle');
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [cameraErrorMsg, setCameraErrorMsg] = useState<string>('');
   const [trackerStatus, setTrackerStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [trackerError, setTrackerError] = useState<string | null>(null);
@@ -141,6 +150,7 @@ export const App: React.FC = () => {
   const modeRef = useRef<GameMode>(mode);
   const phaseRef = useRef<GamePhase>(phase);
   const cameraStatusRef = useRef<CameraStatus>(cameraStatus);
+  const facingModeRef = useRef<'user' | 'environment'>(facingMode);
   const effectiveBpmRef = useRef<number>(bpm);
   const densityRef = useRef<PoseDensity>(density);
   const songDurationRef = useRef<number>(durationSec);
@@ -273,68 +283,85 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const requestCamera = useCallback(async () => {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraStatus('not-found');
-      setCameraErrorMsg(
-        'Camera access requires a secure browser context (HTTPS or localhost) with a connected webcam.'
-      );
-      return;
-    }
+  const requestCamera = useCallback(
+    async (overrideFacing?: 'user' | 'environment') => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraStatus('not-found');
+        setCameraErrorMsg(
+          'Camera access requires a secure browser context (HTTPS or localhost) with a connected webcam.'
+        );
+        return;
+      }
 
-    setCameraStatus('requesting');
-    setCameraErrorMsg('');
-    stopCameraStream();
+      const targetFacing = overrideFacing ?? facingModeRef.current;
+      facingModeRef.current = targetFacing;
+      setFacingMode(targetFacing);
 
-    try {
-      let stream: MediaStream;
+      setCameraStatus('requesting');
+      setCameraErrorMsg('');
+      stopCameraStream();
+
+      const isPortrait = typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
+
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            width: { ideal: 960 },
-            height: { ideal: 540 },
-            frameRate: { ideal: 30 },
-            facingMode: 'user'
-          },
-          audio: false
-        });
-      } catch (firstErr) {
-        const firstName = firstErr instanceof DOMException ? firstErr.name : '';
-        if (firstName === 'NotAllowedError' || firstName === 'PermissionDeniedError') {
-          throw firstErr;
-        }
-        // Fallback to minimal constraints if ideal HD / facingMode fails on this camera
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: false
-        });
-      }
-
-      streamRef.current = stream;
-      trackerRef.current?.resetVideoState();
-
-      const videoTrack = stream.getVideoTracks()[0];
-      if (videoTrack) {
-        videoTrack.onended = () => {
-          if (streamRef.current === stream) {
-            streamRef.current = null;
-            setCameraStatus('error');
-            setCameraErrorMsg(
-              'Camera stream disconnected (another app or browser tab may have taken the camera). Click Retry to reconnect.'
-            );
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              width: { ideal: isPortrait ? 720 : 960 },
+              height: { ideal: isPortrait ? 960 : 540 },
+              frameRate: { ideal: 30 },
+              facingMode: { ideal: targetFacing }
+            },
+            audio: false
+          });
+        } catch (firstErr) {
+          const firstName = firstErr instanceof DOMException ? firstErr.name : '';
+          if (firstName === 'NotAllowedError' || firstName === 'PermissionDeniedError') {
+            throw firstErr;
           }
-        };
-      }
+          // Fallback to minimal constraints if ideal resolution / facingMode fails on this device
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: targetFacing },
+            audio: false
+          }).catch(() =>
+            navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false
+            })
+          );
+        }
 
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await Promise.race([
-          videoRef.current.play().catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 350))
-        ]);
-      }
-      setCameraStatus('ready');
-    } catch (err) {
+        streamRef.current = stream;
+        trackerRef.current?.resetVideoState();
+
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) {
+          const settings = videoTrack.getSettings?.();
+          if (settings?.facingMode === 'user' || settings?.facingMode === 'environment') {
+            facingModeRef.current = settings.facingMode;
+            setFacingMode(settings.facingMode);
+          }
+          videoTrack.onended = () => {
+            if (streamRef.current === stream) {
+              streamRef.current = null;
+              setCameraStatus('error');
+              setCameraErrorMsg(
+                'Camera stream disconnected (another app or browser tab may have taken the camera). Click Retry to reconnect.'
+              );
+            }
+          };
+        }
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await Promise.race([
+            videoRef.current.play().catch(() => {}),
+            new Promise((resolve) => setTimeout(resolve, 350))
+          ]);
+        }
+        setCameraStatus('ready');
+      } catch (err) {
       const name = err instanceof DOMException ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         setCameraStatus('denied');
@@ -359,6 +386,11 @@ export const App: React.FC = () => {
       }
     }
   }, [stopCameraStream]);
+
+  const flipCamera = useCallback(() => {
+    const nextFacing = facingModeRef.current === 'user' ? 'environment' : 'user';
+    void requestCamera(nextFacing);
+  }, [requestCamera]);
 
   const enableDemoMode = useCallback(() => {
     stopCameraStream();
@@ -659,10 +691,11 @@ export const App: React.FC = () => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Sync canvas backing size smoothly with container aspect
+      // Sync canvas backing size smoothly with container aspect (portrait-safe bounds)
       const rect = canvas.getBoundingClientRect();
-      const targetW = Math.max(640, Math.round(rect.width * Math.min(window.devicePixelRatio || 1, 1.5)));
-      const targetH = Math.max(360, Math.round(rect.height * Math.min(window.devicePixelRatio || 1, 1.5)));
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const targetW = Math.max(320, Math.round(rect.width * dpr));
+      const targetH = Math.max(240, Math.round(rect.height * dpr));
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
@@ -866,6 +899,7 @@ export const App: React.FC = () => {
         height: canvas.height,
         video,
         demoMode: cameraStatusRef.current === 'demo',
+        mirror: facingModeRef.current === 'user',
         mode: modeRef.current,
         p1Pose: p1PoseRef.current,
         p2Pose: p2PoseRef.current,
@@ -1050,14 +1084,28 @@ export const App: React.FC = () => {
         {/* Right Header Controls */}
         <div className="header-actions">
           {phase === 'lobby' && cameraStatus === 'ready' && (
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => void requestCamera()}
-              title="Reconnect webcam"
-            >
-              <Camera size={15} /> RESET CAM
-            </button>
+            <>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={flipCamera}
+                title={facingMode === 'user' ? 'Switch to rear camera' : 'Switch to front camera'}
+                aria-label="Flip camera"
+              >
+                <SwitchCamera size={15} />
+                <span className="btn-label-desktop">{facingMode === 'user' ? 'FLIP CAM' : 'FRONT CAM'}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => void requestCamera()}
+                title="Reconnect webcam"
+                aria-label="Reset camera"
+              >
+                <Camera size={15} />
+                <span className="btn-label-desktop">RESET CAM</span>
+              </button>
+            </>
           )}
 
           {phase === 'lobby' && (
@@ -1067,7 +1115,7 @@ export const App: React.FC = () => {
                 className={`mode-btn ${mode === '2p' ? 'active' : ''}`}
                 onClick={() => setMode('2p')}
               >
-                <Users size={15} /> 2P BATTLE
+                <Users size={15} /> <span>2P</span><span className="btn-label-desktop"> BATTLE</span>
               </button>
               <button
                 type="button"
@@ -1170,8 +1218,34 @@ export const App: React.FC = () => {
 
         {/* Lobby Control Dock (overlaid cleanly at bottom of stage once camera/demo is active) */}
         {!needsCameraSetup && phase === 'lobby' && (
-          <div className="lobby-dock">
-            <div className="lobby-dock-section">
+          <div className={`lobby-dock ${mobileSettingsOpen ? 'mobile-open' : ''}`}>
+            <div className="mobile-dock-bar">
+              <button
+                type="button"
+                className={`mobile-settings-toggle ${mobileSettingsOpen ? 'active' : ''}`}
+                onClick={() => setMobileSettingsOpen((v) => !v)}
+              >
+                <SlidersHorizontal size={15} />
+                <span>
+                  {activeBpm} BPM • {density === 'remix' ? '⚡ REMIX' : density.toUpperCase()}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="btn-start-battle mobile-start-btn"
+                onClick={() => {
+                  setMobileSettingsOpen(false);
+                  void startBattle();
+                }}
+              >
+                <Play size={18} fill="currentColor" />
+                START
+              </button>
+            </div>
+
+            <div className="lobby-dock-body">
+              <div className="lobby-dock-section">
               <span className="dock-label">
                 <Music size={14} /> MUSIC &amp; BPM
               </span>
@@ -1390,12 +1464,16 @@ export const App: React.FC = () => {
 
               <button
                 type="button"
-                className="btn-start-battle"
-                onClick={() => void startBattle()}
+                className="btn-start-battle desktop-start-btn"
+                onClick={() => {
+                  setMobileSettingsOpen(false);
+                  void startBattle();
+                }}
               >
                 <Play size={20} fill="currentColor" />
                 START {mode === '2p' ? 'BATTLE' : 'PRACTICE'}
               </button>
+            </div>
             </div>
           </div>
         )}

@@ -41,6 +41,7 @@ export interface RenderFrameParams {
   height: number;
   video: HTMLVideoElement | null;
   demoMode: boolean;
+  mirror?: boolean;
   mode: GameMode;
   p1Pose: NormalizedLandmark[] | null;
   p2Pose: NormalizedLandmark[] | null;
@@ -62,6 +63,7 @@ export function renderArenaFrame(params: RenderFrameParams): void {
     height,
     video,
     demoMode,
+    mirror = true,
     mode,
     p1Pose,
     p2Pose,
@@ -79,10 +81,10 @@ export function renderArenaFrame(params: RenderFrameParams): void {
   ctx.save();
   ctx.clearRect(0, 0, width, height);
 
-  // 1. Draw Mirrored Webcam Feed OR Neon Synthwave Virtual Stage (Demo Mode)
+  // 1. Draw Webcam Feed (mirrored for front selfie cam, unmirrored for rear cam) OR Neon Synthwave Virtual Stage
   let videoRect = { dx: 0, dy: 0, dw: width, dh: height };
   if (!demoMode && video && video.readyState >= 2 && video.videoWidth > 0) {
-    videoRect = drawMirroredVideoCover(ctx, video, width, height);
+    videoRect = drawVideoCover(ctx, video, width, height, mirror);
     // Subtle dark arcade vignette so neon skeletons pop sharply
     const vignette = ctx.createRadialGradient(
       width / 2,
@@ -90,7 +92,7 @@ export function renderArenaFrame(params: RenderFrameParams): void {
       height * 0.25,
       width / 2,
       height / 2,
-      width * 0.72
+      Math.max(width, height) * 0.72
     );
     vignette.addColorStop(0, 'rgba(6, 3, 18, 0.14)');
     vignette.addColorStop(1, 'rgba(6, 3, 18, 0.56)');
@@ -108,12 +110,13 @@ export function renderArenaFrame(params: RenderFrameParams): void {
     drawVisualizer(ctx, width, height, visualizerBars, mode);
   }
 
-  // 4. Draw Glowing Neon Skeleton Overlays aligned pixel-perfectly to the mirrored video cover rect
+  // 4. Draw Glowing Neon Skeleton Overlays aligned pixel-perfectly to the video cover rect
+  const skeletonMirror = demoMode ? true : mirror;
   if (p1Pose) {
-    drawNeonSkeleton(ctx, p1Pose, videoRect, '#00f5ff', p1Stats, isPlaying, beatPulse);
+    drawNeonSkeleton(ctx, p1Pose, videoRect, '#00f5ff', p1Stats, isPlaying, beatPulse, skeletonMirror);
   }
   if (mode === '2p' && p2Pose) {
-    drawNeonSkeleton(ctx, p2Pose, videoRect, '#ff00aa', p2Stats, isPlaying, beatPulse);
+    drawNeonSkeleton(ctx, p2Pose, videoRect, '#ff00aa', p2Stats, isPlaying, beatPulse, skeletonMirror);
   }
 
   // 5. Draw Zone Presence Badges when a player hasn't stepped in yet
@@ -144,11 +147,12 @@ interface VideoRect {
   dh: number;
 }
 
-function drawMirroredVideoCover(
+function drawVideoCover(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
   width: number,
-  height: number
+  height: number,
+  mirror: boolean
 ): VideoRect {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
@@ -159,8 +163,10 @@ function drawMirroredVideoCover(
   const dy = (height - dh) / 2;
 
   ctx.save();
-  ctx.translate(width, 0);
-  ctx.scale(-1, 1);
+  if (mirror) {
+    ctx.translate(width, 0);
+    ctx.scale(-1, 1);
+  }
   ctx.drawImage(video, dx, dy, dw, dh);
   ctx.restore();
 
@@ -340,14 +346,15 @@ function drawNeonSkeleton(
   color: string,
   stats: PlayerStats,
   isPlaying: boolean,
-  beatPulse: number
+  beatPulse: number,
+  mirror: boolean
 ) {
   const toScreen = (idx: number) => {
     const lm = landmarks[idx];
     if (!lm) return null;
     if (lm.visibility !== undefined && lm.visibility < 0.15) return null;
     return {
-      x: videoRect.dx + (1 - lm.x) * videoRect.dw,
+      x: videoRect.dx + (mirror ? 1 - lm.x : lm.x) * videoRect.dw,
       y: videoRect.dy + lm.y * videoRect.dh
     };
   };
@@ -467,21 +474,24 @@ function drawZoneStatusBadges(
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(8, 6, 22, 0.78)';
-    const boxW = 286;
-    const boxH = 58;
-    ctx.fillRect(cx - boxW / 2, height * 0.44 - boxH / 2, boxW, boxH);
+    const maxBoxW = mode === '2p' ? Math.max(142, width * 0.44) : Math.max(210, width - 32);
+    const boxW = Math.min(286, maxBoxW);
+    const compact = boxW < 220;
+    const boxH = compact ? 52 : 58;
+    const cy = height * 0.44;
+    ctx.fillRect(cx - boxW / 2, cy - boxH / 2, boxW, boxH);
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(cx - boxW / 2, height * 0.44 - boxH / 2, boxW, boxH);
-    ctx.font = '700 15px Orbitron, sans-serif';
+    ctx.strokeRect(cx - boxW / 2, cy - boxH / 2, boxW, boxH);
+    ctx.font = `700 ${compact ? 11 : 15}px Orbitron, sans-serif`;
     ctx.fillStyle = color;
     ctx.shadowColor = color;
     ctx.shadowBlur = 10;
-    ctx.fillText(label, cx, height * 0.44 - 2);
+    ctx.fillText(label, cx, cy - 2);
     ctx.shadowBlur = 0;
-    ctx.font = '600 11px Rajdhani, sans-serif';
+    ctx.font = `600 ${compact ? 10 : 11}px Rajdhani, sans-serif`;
     ctx.fillStyle = 'rgba(230, 236, 255, 0.78)';
-    ctx.fillText('SHOW HEAD, SHOULDERS & ARMS', cx, height * 0.44 + 17);
+    ctx.fillText(compact ? 'HEAD, SHOULDERS & ARMS' : 'SHOW HEAD, SHOULDERS & ARMS', cx, cy + 16);
     ctx.restore();
   };
 
@@ -516,6 +526,7 @@ function drawFloatingEffects(
   nowMs: number
 ) {
   const duration = 1150;
+  const hitFontPx = Math.max(20, Math.min(34, Math.round(width * 0.048)));
   ctx.save();
   for (const fx of effects) {
     const age = nowMs - fx.createdAt;
@@ -543,7 +554,7 @@ function drawFloatingEffects(
       ctx.strokeStyle = color;
       ctx.lineWidth = 4 * (1 - ringProgress);
       ctx.beginPath();
-      ctx.arc(x, fx.y * height, 24 + ringProgress * 95, 0, Math.PI * 2);
+      ctx.arc(x, fx.y * height, 24 + ringProgress * Math.min(95, width * 0.18), 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
@@ -555,7 +566,7 @@ function drawFloatingEffects(
     ctx.textAlign = 'center';
 
     const mainText = fx.grade === 'MISS' ? 'MISS!' : `${fx.grade}! +${fx.points}`;
-    ctx.font = '900 34px Orbitron, sans-serif';
+    ctx.font = `900 ${hitFontPx}px Orbitron, sans-serif`;
     ctx.shadowColor = color;
     ctx.shadowBlur = 22;
     ctx.lineWidth = 5;
