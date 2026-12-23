@@ -1,0 +1,18 @@
+{
+  "name": "DANCE ARENA — Neon Dance Battle",
+  "short_name": "DANCE ARENA",
+  "description": "Neon-arcade webcam & mobile camera dance battle powered by local body tracking.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#060312",
+  "theme_color": "#060312",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
