@@ -3,7 +3,8 @@ import type {
   GameMode,
   NormalizedLandmark,
   PlayerId,
-  PlayerStats
+  PlayerStats,
+  PoseId
 } from '../types/game';
 
 // Core body skeleton connections: shoulders, elbows, wrists, hips, knees, ankles
@@ -47,6 +48,8 @@ export interface RenderFrameParams {
   p2Pose: NormalizedLandmark[] | null;
   p1Stats: PlayerStats;
   p2Stats: PlayerStats;
+  targetPoseId?: PoseId | null;
+  showPoseGuide?: boolean;
   effects: FloatingEffect[];
   particles: SparkParticle[];
   beatPulse: number;
@@ -69,6 +72,8 @@ export function renderArenaFrame(params: RenderFrameParams): void {
     p2Pose,
     p1Stats,
     p2Stats,
+    targetPoseId = null,
+    showPoseGuide = true,
     effects,
     particles,
     beatPulse,
@@ -110,8 +115,16 @@ export function renderArenaFrame(params: RenderFrameParams): void {
     drawVisualizer(ctx, width, height, visualizerBars, mode);
   }
 
-  // 4. Draw Glowing Neon Skeleton Overlays aligned pixel-perfectly to the video cover rect
+  // 4. Draw Subtle Dotted Hologram Target Arm Guide + Glowing Neon Skeleton Overlays
   const skeletonMirror = demoMode ? true : mirror;
+  if (isPlaying && showPoseGuide && targetPoseId) {
+    if (p1Pose) {
+      drawPoseGuide(ctx, p1Pose, videoRect, targetPoseId, p1Stats.liveMatch, beatPulse, skeletonMirror);
+    }
+    if (mode === '2p' && p2Pose) {
+      drawPoseGuide(ctx, p2Pose, videoRect, targetPoseId, p2Stats.liveMatch, beatPulse, skeletonMirror);
+    }
+  }
   if (p1Pose) {
     drawNeonSkeleton(ctx, p1Pose, videoRect, '#00f5ff', p1Stats, isPlaying, beatPulse, skeletonMirror);
   }
@@ -336,6 +349,114 @@ function drawVisualizer(
     ctx.fillStyle = isRight ? 'rgba(255, 0, 170, 0.36)' : 'rgba(0, 245, 255, 0.36)';
     ctx.fillRect(x, height - h, Math.max(2, barW - 4), h);
   }
+  ctx.restore();
+}
+
+// Target arm vectors in screen space relative to shoulder center (scaled by shoulder width)
+const GUIDE_ARMS: Record<
+  PoseId,
+  {
+    left: Array<[number, number]>;
+    right: Array<[number, number]>;
+  }
+> = {
+  hands_up: {
+    left: [[-0.5, 0], [-0.92, -0.58], [-1.02, -1.32]],
+    right: [[0.5, 0], [0.92, -0.58], [1.02, -1.32]]
+  },
+  t_pose: {
+    left: [[-0.5, 0], [-1.18, 0.02], [-1.88, 0.02]],
+    right: [[0.5, 0], [1.18, 0.02], [1.88, 0.02]]
+  },
+  left_dab: {
+    left: [[-0.5, 0], [-1.15, -0.38], [-1.82, -0.78]],
+    right: [[0.5, 0], [0.92, -0.18], [-0.08, -0.52]]
+  },
+  right_dab: {
+    left: [[-0.5, 0], [-0.92, -0.18], [0.08, -0.52]],
+    right: [[0.5, 0], [1.15, -0.38], [1.82, -0.78]]
+  },
+  squat: {
+    left: [[-0.5, 0.45], [-1.05, 0.55], [-1.45, 0.35]],
+    right: [[0.5, 0.45], [1.05, 0.55], [1.45, 0.35]]
+  },
+  disco_right: {
+    left: [[-0.5, 0], [-1.05, 0.42], [-0.55, 0.92]],
+    right: [[0.5, 0], [1.12, -0.55], [1.65, -1.25]]
+  },
+  disco_left: {
+    left: [[-0.5, 0], [-1.12, -0.55], [-1.65, -1.25]],
+    right: [[0.5, 0], [1.05, 0.42], [0.55, 0.92]]
+  },
+  star_jump: {
+    left: [[-0.5, 0], [-1.1, -0.45], [-1.68, -1.05]],
+    right: [[0.5, 0], [1.1, -0.45], [1.68, -1.05]]
+  }
+};
+
+function drawPoseGuide(
+  ctx: CanvasRenderingContext2D,
+  landmarks: NormalizedLandmark[],
+  videoRect: VideoRect,
+  poseId: PoseId,
+  liveMatch: number,
+  beatPulse: number,
+  mirror: boolean
+) {
+  const sL = landmarks[11];
+  const sR = landmarks[12];
+  if (!sL || !sR) return;
+  if ((sL.visibility !== undefined && sL.visibility < 0.2) || (sR.visibility !== undefined && sR.visibility < 0.2)) {
+    return;
+  }
+
+  const pL = {
+    x: videoRect.dx + (mirror ? 1 - sL.x : sL.x) * videoRect.dw,
+    y: videoRect.dy + sL.y * videoRect.dh
+  };
+  const pR = {
+    x: videoRect.dx + (mirror ? 1 - sR.x : sR.x) * videoRect.dw,
+    y: videoRect.dy + sR.y * videoRect.dh
+  };
+
+  const cx = (pL.x + pR.x) / 2;
+  const cy = (pL.y + pR.y) / 2;
+  const sw = Math.max(46, Math.hypot(pL.x - pR.x, pL.y - pR.y));
+  const arms = GUIDE_ARMS[poseId];
+  const locked = liveMatch >= 74;
+  const color = locked ? '#38ef7d' : '#7ef9ff';
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = color;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = locked ? 18 : 10;
+  ctx.globalAlpha = locked ? 0.82 : 0.46 + beatPulse * 0.14;
+  ctx.lineWidth = locked ? 4.5 : 3;
+  ctx.setLineDash([8, 7]);
+
+  const drawChain = (pts: Array<[number, number]>) => {
+    ctx.beginPath();
+    pts.forEach(([ox, oy], idx) => {
+      const px = cx + ox * sw;
+      const py = cy + oy * sw;
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+
+    // Target hand/wrist ring halo at tip
+    const [tipX, tipY] = pts[pts.length - 1];
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(cx + tipX * sw, cy + tipY * sw, locked ? 15 : 12 + beatPulse * 3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([8, 7]);
+  };
+
+  drawChain(arms.left);
+  drawChain(arms.right);
   ctx.restore();
 }
 

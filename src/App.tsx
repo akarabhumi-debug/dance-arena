@@ -18,6 +18,7 @@ import {
   X
 } from 'lucide-react';
 import { BeatBar } from './components/BeatBar';
+import { PoseCoach } from './components/PoseCoach';
 import { ResultsModal } from './components/ResultsModal';
 import { DanceAudioEngine } from './engine/audioEngine';
 import {
@@ -109,6 +110,7 @@ export const App: React.FC = () => {
   const [durationSec, setDurationSec] = useState<number>(45);
   const [muted, setMuted] = useState<boolean>(false);
   const [beatClick, setBeatClick] = useState<boolean>(false);
+  const [showPoseGuide, setShowPoseGuide] = useState<boolean>(true);
   const [syncOffsetMs, setSyncOffsetMs] = useState<number>(0);
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState<boolean>(false);
 
@@ -151,6 +153,7 @@ export const App: React.FC = () => {
   const phaseRef = useRef<GamePhase>(phase);
   const cameraStatusRef = useRef<CameraStatus>(cameraStatus);
   const facingModeRef = useRef<'user' | 'environment'>(facingMode);
+  const showPoseGuideRef = useRef<boolean>(showPoseGuide);
   const effectiveBpmRef = useRef<number>(bpm);
   const densityRef = useRef<PoseDensity>(density);
   const songDurationRef = useRef<number>(durationSec);
@@ -218,6 +221,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     audioRef.current?.setBeatClick(beatClick);
   }, [beatClick]);
+
+  useEffect(() => {
+    showPoseGuideRef.current = showPoseGuide;
+  }, [showPoseGuide]);
 
   useEffect(() => {
     audioRef.current?.setSyncOffsetMs(syncOffsetMs);
@@ -905,6 +912,8 @@ export const App: React.FC = () => {
         p2Pose: p2PoseRef.current,
         p1Stats: p1StatsRef.current,
         p2Stats: p2StatsRef.current,
+        targetPoseId: upcomingNote?.poseId ?? null,
+        showPoseGuide: showPoseGuideRef.current,
         effects: effectsRef.current,
         particles: particlesRef.current,
         beatPulse: pulse,
@@ -1287,6 +1296,15 @@ export const App: React.FC = () => {
                   CLICK {beatClick ? 'ON' : 'OFF'}
                 </button>
 
+                <button
+                  type="button"
+                  className={`chip-btn ${showPoseGuide ? 'active' : ''}`}
+                  onClick={() => setShowPoseGuide((v) => !v)}
+                  title="Toggle translucent dotted hologram target arm guide on the dancefloor"
+                >
+                  GUIDE {showPoseGuide ? 'ON' : 'OFF'}
+                </button>
+
                 <div className="sync-stepper" title="Adjust audio-visual sync for Bluetooth speakers or headphones">
                   <button
                     type="button"
@@ -1477,6 +1495,17 @@ export const App: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Eye-Level Target Pose Coach (Center on PC 2P, Upper-Right on PC Solo, Top Banner on Mobile Portrait) */}
+        <PoseCoach
+          notes={notesState}
+          bpm={activeBpm}
+          density={density}
+          beatOffsetSec={beatOffsetSec}
+          mode={mode}
+          isActive={phase === 'playing' || (phase === 'lobby' && previewPlaying)}
+          getClock={getBeatBarClock}
+        />
 
         {/* 3-2-1-DANCE Countdown Overlay */}
         {phase === 'countdown' && (

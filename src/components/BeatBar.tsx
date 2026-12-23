@@ -17,7 +17,7 @@ interface BeatBarProps {
   getClock: () => { elapsedSec: number; beatPulse: number };
 }
 
-const HIT_ZONE_PCT = 16; // Hit target sits at 16% from left edge
+const HIT_ZONE_PCT = 14; // Clean left HIT target with generous runway for upcoming large pose cards
 const TICK_POOL_SIZE = 24;
 
 export const BeatBar: React.FC<BeatBarProps> = ({
@@ -28,7 +28,6 @@ export const BeatBar: React.FC<BeatBarProps> = ({
   isActive,
   getClock
 }) => {
-  const [featuredPoseId, setFeaturedPoseId] = useState<BeatNote['poseId'] | null>(null);
   const [currentBeatInBar, setCurrentBeatInBar] = useState<number>(-1);
   const [remixSection, setRemixSection] = useState<RemixSection>('groove');
   const [inBreatherGap, setInBreatherGap] = useState<boolean>(false);
@@ -42,11 +41,11 @@ export const BeatBar: React.FC<BeatBarProps> = ({
 
   const beatDur = 60 / bpm;
   const poseIntervalSec = beatDur * beatsPerPoseForDensity(density);
-  // In Remix mode, keep tight ~4.4-beat span so half-beat syncopations stay crisply separated
+  // Generous spacing so larger high-visibility cards never crowd or overlap
   const lookaheadSec =
     density === 'remix'
-      ? Math.max(2.15, Math.min(3.6, beatDur * 4.4))
-      : Math.max(2.4, Math.min(4.8, poseIntervalSec * 4.8));
+      ? Math.max(2.15, Math.min(3.4, beatDur * 4.2))
+      : Math.max(2.3, Math.min(4.4, poseIntervalSec * 4.4));
   const hitGlowWindow =
     density === 'remix'
       ? Math.min(0.18, beatDur * 0.36)
@@ -54,7 +53,6 @@ export const BeatBar: React.FC<BeatBarProps> = ({
 
   useEffect(() => {
     if (!isActive) {
-      setFeaturedPoseId(null);
       setCurrentBeatInBar(-1);
       setRemixSection('groove');
       setInBreatherGap(false);
@@ -62,7 +60,6 @@ export const BeatBar: React.FC<BeatBarProps> = ({
     }
 
     let rafId = 0;
-    let lastPoseId: BeatNote['poseId'] | null = null;
     let lastBeatSlot = -1;
     let lastSection: RemixSection = 'groove';
     let lastBreather = false;
@@ -107,8 +104,7 @@ export const BeatBar: React.FC<BeatBarProps> = ({
         }
       }
 
-      // 3. Position every pose card directly from AudioContext time at 60fps (ZERO React lag!)
-      let nextPose: BeatNote['poseId'] | null = null;
+      // 3. Position every pose card directly from AudioContext time at 60fps
       let nextNoteDt = 99;
       let anyInHitZone = false;
 
@@ -116,8 +112,7 @@ export const BeatBar: React.FC<BeatBarProps> = ({
         const note = notes[i];
         const dt = note.hitTime - elapsedSec;
 
-        if (nextPose === null && dt >= -hitGlowWindow) {
-          nextPose = note.poseId;
+        if (nextNoteDt === 99 && dt >= -hitGlowWindow) {
           nextNoteDt = dt;
         }
         if (Math.abs(dt) <= hitGlowWindow) {
@@ -127,7 +122,7 @@ export const BeatBar: React.FC<BeatBarProps> = ({
         const el = noteRefs.current.get(note.id);
         if (!el) continue;
 
-        if (dt < -0.48 || dt > lookaheadSec + 0.35) {
+        if (dt < -0.45 || dt > lookaheadSec + 0.35) {
           el.style.display = 'none';
           continue;
         }
@@ -135,16 +130,15 @@ export const BeatBar: React.FC<BeatBarProps> = ({
         const leftPct = HIT_ZONE_PCT + (dt / lookaheadSec) * (100 - HIT_ZONE_PCT);
         const inWindow = Math.abs(dt) <= hitGlowWindow;
         const passed = dt < -hitGlowWindow;
-        const scale = inWindow ? 1.12 + beatPulse * 0.06 : 1;
+        const scale = inWindow ? 1.1 + beatPulse * 0.06 : 1;
 
         el.style.display = 'flex';
         el.style.left = `${leftPct}%`;
         el.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(3)})`;
-        el.style.opacity = passed ? '0.24' : '1';
+        el.style.opacity = passed ? '0.2' : '1';
         el.style.zIndex = inWindow ? '7' : note.isSyncopated ? '5' : '4';
       }
 
-      // Detect intentional breather / build-up gap in Remix mode
       const breathing =
         density === 'remix' &&
         elapsedSec > 1.5 &&
@@ -156,26 +150,17 @@ export const BeatBar: React.FC<BeatBarProps> = ({
 
       // 4. Pulse HIT ZONE ring & sharp vertical HIT center line strictly on every beat
       if (hitRingRef.current) {
-        const scale = 1 + beatPulse * 0.16;
+        const scale = 1 + beatPulse * 0.14;
         hitRingRef.current.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(3)})`;
-        if (anyInHitZone) {
-          hitRingRef.current.classList.add('active');
-        } else {
-          hitRingRef.current.classList.remove('active');
-        }
+        hitRingRef.current.classList.toggle('active', anyInHitZone);
       }
 
       if (hitLineRef.current) {
-        hitLineRef.current.style.opacity = `${(0.45 + beatPulse * 0.55).toFixed(2)}`;
+        hitLineRef.current.style.opacity = `${(0.48 + beatPulse * 0.52).toFixed(2)}`;
         hitLineRef.current.style.boxShadow =
           beatPulse > 0.35
             ? '0 0 18px #ffffff, 0 0 28px #ffe600'
             : '0 0 8px rgba(255, 230, 0, 0.55)';
-      }
-
-      if (nextPose !== lastPoseId) {
-        lastPoseId = nextPose;
-        setFeaturedPoseId(nextPose);
       }
     };
 
@@ -183,66 +168,10 @@ export const BeatBar: React.FC<BeatBarProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [isActive, notes, beatDur, beatOffsetSec, lookaheadSec, hitGlowWindow, density]);
 
-  const featuredPose = featuredPoseId ? POSE_MAP[featuredPoseId] : null;
   const sectionMeta = REMIX_SECTION_META[remixSection];
 
   return (
-    <div className="beat-bar-shell" aria-label="Upcoming dance poses beat bar">
-      {/* Left Current Pose Callout + 1-2-3-4 Live Beat Dots + Remix Section Pill */}
-      <div className="beat-callout">
-        <div className="beat-callout-top">
-          {density === 'remix' && isActive ? (
-            <span
-              className="section-phase-pill"
-              style={{
-                color: sectionMeta.color,
-                borderColor: sectionMeta.color
-              }}
-            >
-              {sectionMeta.label}
-            </span>
-          ) : (
-            <span className="beat-callout-label">NEXT POSE</span>
-          )}
-          <div className="beat-dots" aria-hidden="true">
-            {[0, 1, 2, 3].map((dot) => (
-              <span
-                key={dot}
-                className={`beat-dot ${dot === 0 ? 'downbeat' : ''} ${
-                  isActive && currentBeatInBar === dot ? 'lit' : ''
-                }`}
-              />
-            ))}
-          </div>
-        </div>
-        <span
-          className="beat-callout-name"
-          style={{
-            color: inBreatherGap
-              ? sectionMeta.color
-              : featuredPose?.accentColor ?? '#00f5ff'
-          }}
-        >
-          {inBreatherGap
-            ? remixSection === 'breathe'
-              ? 'BREATHE...'
-              : 'HALF-TIME'
-            : featuredPose
-              ? featuredPose.name
-              : isActive
-                ? 'FINALE!'
-                : 'READY'}
-        </span>
-        <span className="beat-callout-hint">
-          {inBreatherGap
-            ? sectionMeta.sub
-            : featuredPose
-              ? featuredPose.tagline
-              : 'Strike on the beat!'}
-        </span>
-      </div>
-
-      {/* Scrolling Beat Track */}
+    <div className="beat-bar-shell full-runway" aria-label="Upcoming dance poses beat runway">
       <div className="beat-track">
         {/* Horizontal neon rail */}
         <div className="beat-rail" />
@@ -259,14 +188,14 @@ export const BeatBar: React.FC<BeatBarProps> = ({
           />
         ))}
 
-        {/* Razor-sharp vertical HIT centerline so players time exact center crossing */}
+        {/* Razor-sharp vertical HIT centerline */}
         <div
           ref={hitLineRef}
           className="hit-center-line"
           style={{ left: `${HIT_ZONE_PCT}%` }}
         />
 
-        {/* Target HIT ZONE ring */}
+        {/* Prominent glowing HIT target zone with live 1-2-3-4 beat dots */}
         <div
           ref={hitRingRef}
           className="hit-zone-ring"
@@ -276,9 +205,19 @@ export const BeatBar: React.FC<BeatBarProps> = ({
           }}
         >
           <span className="hit-zone-label">HIT</span>
+          <div className="hit-beat-dots" aria-hidden="true">
+            {[0, 1, 2, 3].map((dot) => (
+              <span
+                key={dot}
+                className={`beat-dot ${dot === 0 ? 'downbeat' : ''} ${
+                  isActive && currentBeatInBar === dot ? 'lit' : ''
+                }`}
+              />
+            ))}
+          </div>
         </div>
 
-        {/* Scrolling Pose Cards (positioned directly via 60fps RAF) */}
+        {/* Large high-contrast scrolling Pose Cards (positioned directly via 60fps RAF) */}
         {isActive &&
           notes.map((note) => {
             const pose = POSE_MAP[note.poseId];
@@ -294,8 +233,8 @@ export const BeatBar: React.FC<BeatBarProps> = ({
                   display: 'none',
                   borderColor: note.isSyncopated ? '#ff00aa' : pose.accentColor,
                   boxShadow: note.isSyncopated
-                    ? `0 0 18px #ff00aa88, inset 0 0 10px #ffe60044`
-                    : `0 0 14px ${pose.accentColor}66`
+                    ? `0 0 20px #ff00aa99, inset 0 0 12px #ffe60044`
+                    : `0 0 16px ${pose.accentColor}66, inset 0 0 10px ${pose.accentColor}22`
                 }}
               >
                 {note.isSyncopated && (
@@ -303,7 +242,7 @@ export const BeatBar: React.FC<BeatBarProps> = ({
                     ⚡&amp;
                   </span>
                 )}
-                <PoseSilhouette poseId={note.poseId} color={pose.accentColor} size={44} />
+                <PoseSilhouette poseId={note.poseId} color={pose.accentColor} size={54} />
                 <span className="pose-note-label" style={{ color: pose.accentColor }}>
                   {pose.shortName}
                 </span>
@@ -312,10 +251,7 @@ export const BeatBar: React.FC<BeatBarProps> = ({
           })}
 
         {isActive && inBreatherGap && (
-          <div
-            className="breather-banner"
-            style={{ color: sectionMeta.color }}
-          >
+          <div className="breather-banner" style={{ color: sectionMeta.color }}>
             {remixSection === 'breathe'
               ? '🌊 CATCH YOUR BREATH — DROP INCOMING!'
               : '🌙 HALF-TIME CHILL — RESET YOUR STANCE!'}
@@ -325,8 +261,8 @@ export const BeatBar: React.FC<BeatBarProps> = ({
         {!isActive && (
           <div className="beat-idle-banner">
             {density === 'remix'
-              ? '⚡ REMIX MODE: SYNCOPATED OFF-BEATS + BREATHE BREAKS + OVERDRIVE DROPS!'
-              : 'MATCH UPCOMING SILHOUETTES RIGHT WHEN THEY HIT THE BEAT ZONE!'}
+              ? '⚡ REMIX MODE — PRESS START OR TEST TO SEE POSES FLOW!'
+              : 'STRIKE EACH POSE WHEN ITS CARD HITS THE YELLOW ZONE!'}
           </div>
         )}
       </div>

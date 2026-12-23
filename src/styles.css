@@ -987,66 +987,74 @@ button {
 .hit-zone-ring {
   position: absolute;
   top: 50%;
-  width: 86px;
-  height: 86px;
-  border-radius: 16px;
+  width: 96px;
+  height: 96px;
+  border-radius: 18px;
   border: 2.5px solid var(--gold);
-  background: rgba(255, 230, 0, 0.08);
+  background: rgba(255, 230, 0, 0.1);
   box-shadow:
-    0 0 20px rgba(255, 230, 0, 0.35),
-    inset 0 0 14px rgba(255, 230, 0, 0.2);
+    0 0 24px rgba(255, 230, 0, 0.42),
+    inset 0 0 18px rgba(255, 230, 0, 0.22);
   display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding-bottom: 3px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 4px;
   z-index: 3;
   will-change: transform;
 }
 
 .hit-zone-ring.active {
   border-color: var(--green);
-  background: rgba(56, 239, 125, 0.14);
-  box-shadow: 0 0 28px rgba(56, 239, 125, 0.65);
+  background: rgba(56, 239, 125, 0.18);
+  box-shadow: 0 0 32px rgba(56, 239, 125, 0.72);
 }
 
 .hit-zone-label {
   font-family: 'Orbitron', sans-serif;
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 1.5px;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 2px;
   color: var(--gold);
+  text-shadow: 0 0 12px rgba(255, 230, 0, 0.8);
+}
+
+.hit-beat-dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .pose-note-card {
   position: absolute;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: 78px;
-  height: 82px;
-  border-radius: 13px;
-  background: rgba(12, 8, 34, 0.94);
-  border: 2px solid var(--cyan);
+  width: 92px;
+  height: 94px;
+  border-radius: 15px;
+  background: rgba(10, 7, 30, 0.94);
+  border: 2.5px solid var(--cyan);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 3px;
   z-index: 4;
   will-change: left, transform, opacity;
 }
 
 .pose-note-card.syncopated {
-  width: 72px;
-  height: 82px;
+  width: 86px;
+  height: 94px;
   border-style: dashed;
   background: linear-gradient(160deg, rgba(35, 8, 48, 0.96), rgba(14, 7, 34, 0.96));
 }
 
 .sync-badge {
   position: absolute;
-  top: -7px;
+  top: -8px;
   right: -6px;
-  padding: 1px 5px;
+  padding: 2px 6px;
   border-radius: 6px;
   background: linear-gradient(135deg, #ff00aa, #ffe600);
   color: #090418;
@@ -1087,7 +1095,7 @@ button {
 
 .pose-note-label {
   font-family: 'Orbitron', sans-serif;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.6px;
 }
@@ -1096,14 +1104,16 @@ button {
   position: absolute;
   inset: 0;
   left: 24%;
+  right: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
+  text-align: center;
   font-family: 'Orbitron', sans-serif;
   font-size: 13px;
   font-weight: 700;
-  letter-spacing: 2px;
-  color: rgba(220, 232, 255, 0.5);
+  letter-spacing: 1.8px;
+  color: rgba(220, 232, 255, 0.56);
   pointer-events: none;
 }
 
@@ -1875,4 +1885,329 @@ button {
     display: none;
   }
 }
+
+/* =====================================================================
+   Eye-Level TARGET POSE COACH (Full HD PC 2P/Solo + Galaxy S24+ Mobile)
+   ===================================================================== */
+.arena-footer {
+  height: calc(122px + env(safe-area-inset-bottom));
+}
+
+.pose-coach-anchor {
+  position: absolute;
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+/* Full HD PC 2-Player: centered right on the P1/P2 divider (blocks neither dancer) */
+.pose-coach-anchor.coach-mode-2p {
+  left: 50%;
+  top: 45%;
+  transform: translate(-50%, -50%);
+}
+
+/* Full HD PC Solo: upper-right corner so center dancer stays 100% open */
+.pose-coach-anchor.coach-mode-solo {
+  right: 26px;
+  top: 20px;
+}
+
+.pose-coach-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 214px;
+  padding: 14px 16px 14px;
+  border-radius: 22px;
+  background: linear-gradient(165deg, rgba(12, 8, 34, 0.86), rgba(6, 3, 20, 0.84));
+  backdrop-filter: blur(12px);
+  border: 2px solid rgba(0, 245, 255, 0.55);
+  transform: scale(var(--coach-pulse, 1));
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  will-change: transform;
+}
+
+.pose-coach-card.on-beat {
+  border-color: #ffe600 !important;
+  box-shadow:
+    0 0 38px rgba(255, 230, 0, 0.55),
+    inset 0 0 20px rgba(255, 230, 0, 0.2) !important;
+}
+
+.pose-coach-ring-wrap {
+  position: relative;
+  width: 128px;
+  height: 128px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pose-coach-ring-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.pose-coach-silhouette {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pose-coach-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 3px;
+}
+
+.pose-coach-eyebrow {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  color: rgba(215, 228, 255, 0.72);
+  text-transform: uppercase;
+}
+
+.pose-coach-name {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 21px;
+  font-weight: 900;
+  letter-spacing: 1.1px;
+  line-height: 1.1;
+}
+
+.pose-coach-cue {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.8px;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.pose-coach-card.on-beat .pose-coach-cue {
+  color: #ffe600;
+  text-shadow: 0 0 12px rgba(255, 230, 0, 0.85);
+}
+
+/* Inline NEXT pill hidden on desktop (desktop uses docked right card) */
+.pose-coach-next-inline {
+  display: none;
+}
+
+/* Docked NEXT preview card beside the Coach Card on Desktop */
+.pose-coach-next-dock {
+  margin-left: -6px;
+  padding: 10px 12px 10px 16px;
+  border-radius: 0 16px 16px 0;
+  background: rgba(10, 6, 28, 0.82);
+  backdrop-filter: blur(10px);
+  border: 1.5px solid rgba(255, 0, 170, 0.5);
+  border-left: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 86px;
+}
+
+.next-dock-label {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  color: rgba(220, 232, 255, 0.72);
+}
+
+.next-dock-name {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  text-align: center;
+}
+
+/* On PC Solo (anchored upper-right), dock NEXT cleanly on the LEFT of Coach card */
+.pose-coach-anchor.coach-mode-solo {
+  flex-direction: row-reverse;
+}
+
+.pose-coach-anchor.coach-mode-solo .pose-coach-next-dock {
+  margin-left: 0;
+  margin-right: -6px;
+  padding: 10px 16px 10px 12px;
+  border-radius: 16px 0 0 16px;
+  border-left: 1.5px solid rgba(255, 0, 170, 0.5);
+  border-right: none;
+}
+
+/* Galaxy S24+ & Mobile Portrait (<= 768px): Wide Sleek Top Banner + Big Readable Runway */
+@media (max-width: 768px) {
+  .arena-footer {
+    height: calc(104px + env(safe-area-inset-bottom));
+  }
+
+  .pose-coach-anchor,
+  .pose-coach-anchor.coach-mode-2p,
+  .pose-coach-anchor.coach-mode-solo {
+    top: 10px;
+    left: 12px;
+    right: 12px;
+    transform: none;
+    flex-direction: row;
+    justify-content: center;
+  }
+
+  .pose-coach-card {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    width: 100%;
+    max-width: 440px;
+    padding: 10px 14px;
+    gap: 14px;
+    border-radius: 18px;
+  }
+
+  .pose-coach-ring-wrap {
+    width: 88px;
+    height: 88px;
+  }
+
+  .pose-coach-silhouette .pose-svg {
+    width: 56px;
+    height: 56px;
+  }
+
+  .pose-coach-info {
+    align-items: flex-start;
+    text-align: left;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .pose-coach-eyebrow {
+    font-size: 9px;
+    letter-spacing: 1.2px;
+  }
+
+  .pose-coach-name {
+    font-size: 22px;
+    letter-spacing: 0.8px;
+  }
+
+  .pose-coach-cue {
+    display: none;
+  }
+
+  .pose-coach-next-dock {
+    display: none;
+  }
+
+  .pose-coach-next-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 2px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1.5px solid;
+    font-family: 'Orbitron', sans-serif;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+  }
+
+  .hit-zone-ring {
+    width: 74px;
+    height: 78px;
+    border-radius: 14px;
+    padding: 5px 3px;
+  }
+
+  .hit-zone-label {
+    font-size: 11px;
+    letter-spacing: 1.4px;
+  }
+
+  .hit-beat-dots {
+    gap: 4px;
+  }
+
+  .pose-note-card {
+    width: 72px;
+    height: 78px;
+    border-radius: 13px;
+    gap: 2px;
+  }
+
+  .pose-note-card.syncopated {
+    width: 68px;
+    height: 78px;
+  }
+
+  .pose-note-card .pose-svg {
+    width: 46px;
+    height: 46px;
+  }
+
+  .pose-note-label {
+    font-size: 9px;
+  }
+
+  .beat-idle-banner {
+    left: 26%;
+    right: 10px;
+    font-size: 10px;
+    letter-spacing: 1px;
+  }
+}
+
+/* Mobile Landscape: compact Coach Card + compact Beat Runway */
+@media (max-height: 520px) and (orientation: landscape) {
+  .arena-footer {
+    height: calc(84px + env(safe-area-inset-bottom));
+  }
+
+  .pose-coach-anchor.coach-mode-2p {
+    top: 44%;
+    transform: translate(-50%, -50%) scale(0.74);
+  }
+
+  .pose-coach-anchor.coach-mode-solo {
+    top: 8px;
+    right: 12px;
+    transform: scale(0.74);
+    transform-origin: top right;
+  }
+
+  .hit-zone-ring {
+    width: 64px;
+    height: 66px;
+  }
+
+  .pose-note-card,
+  .pose-note-card.syncopated {
+    width: 64px;
+    height: 66px;
+  }
+
+  .pose-note-card .pose-svg {
+    width: 38px;
+    height: 38px;
+  }
+}
+
 

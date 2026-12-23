@@ -5,143 +5,203 @@ interface PoseSilhouetteProps {
   poseId: PoseId;
   color?: string;
   size?: number;
+  showArrows?: boolean;
   className?: string;
 }
 
 /**
- * High-contrast neon stick-figure / dancer silhouettes oriented in mirrored screen space
- * so players can mirror the exact shape they see on the scrolling beat bar.
+ * High-contrast neon dancer silhouettes with thick unmistakable limbs and
+ * directional motion arrows, readable from 2–3 meters away on PC & mobile.
  */
 export const PoseSilhouette: React.FC<PoseSilhouetteProps> = ({
   poseId,
   color = '#00f5ff',
   size = 64,
+  showArrows = true,
   className
 }) => {
   const stroke = color;
+  const arrowStroke = '#ffffff';
 
   const renderBody = () => {
     switch (poseId) {
       case 'hands_up':
         return (
           <>
-            <circle cx="50" cy="24" r="8" fill={stroke} />
-            {/* Torso */}
-            <line x1="50" y1="32" x2="50" y2="60" />
-            {/* Both arms raised high V */}
-            <polyline points="50,38 34,24 26,8" />
-            <polyline points="50,38 66,24 74,8" />
+            <circle cx="50" cy="26" r="8.5" fill={stroke} stroke="none" />
+            {/* Solid torso */}
+            <line x1="50" y1="35" x2="50" y2="61" />
+            {/* Both arms raised high U/V */}
+            <polyline points="50,40 31,29 25,11" />
+            <polyline points="50,40 69,29 75,11" />
             {/* Legs */}
-            <polyline points="50,60 40,76 38,92" />
-            <polyline points="50,60 60,76 62,92" />
-            {/* Energy chevrons */}
-            <path d="M18,16 L24,10 M82,16 L76,10" strokeWidth="3" opacity="0.65" />
+            <polyline points="50,61 40,77 37,92" />
+            <polyline points="50,61 60,77 63,92" />
+            {/* Bold upward motion arrows */}
+            {showArrows && (
+              <g stroke={arrowStroke} strokeWidth="4.2" opacity="0.95">
+                <line x1="12" y1="36" x2="12" y2="14" />
+                <polyline points="6,21 12,13 18,21" />
+                <line x1="88" y1="36" x2="88" y2="14" />
+                <polyline points="82,21 88,13 94,21" />
+              </g>
+            )}
           </>
         );
 
       case 't_pose':
         return (
           <>
-            <circle cx="50" cy="24" r="8" fill={stroke} />
-            <line x1="50" y1="32" x2="50" y2="62" />
-            {/* Straight horizontal arms */}
-            <polyline points="50,38 28,38 10,38" />
-            <polyline points="50,38 72,38 90,38" />
+            <circle cx="50" cy="24" r="8.5" fill={stroke} stroke="none" />
+            <line x1="50" y1="33" x2="50" y2="62" />
+            {/* Wide horizontal arms */}
+            <polyline points="50,39 28,39 9,39" />
+            <polyline points="50,39 72,39 91,39" />
             {/* Legs */}
-            <polyline points="50,62 42,78 40,92" />
-            <polyline points="50,62 58,78 60,92" />
+            <polyline points="50,62 41,78 39,92" />
+            <polyline points="50,62 59,78 61,92" />
+            {/* Bold outward left/right arrows */}
+            {showArrows && (
+              <g stroke={arrowStroke} strokeWidth="4.2" opacity="0.95">
+                <line x1="33" y1="54" x2="12" y2="54" />
+                <polyline points="19,48 11,54 19,60" />
+                <line x1="67" y1="54" x2="88" y2="54" />
+                <polyline points="81,48 89,54 81,60" />
+              </g>
+            )}
           </>
         );
 
       case 'left_dab':
         return (
           <>
-            <circle cx="54" cy="28" r="8" fill={stroke} />
-            <line x1="52" y1="36" x2="50" y2="62" />
+            <circle cx="56" cy="29" r="8.5" fill={stroke} stroke="none" />
+            <line x1="54" y1="38" x2="52" y2="63" />
             {/* Screen-left arm extended high-left */}
-            <polyline points="52,40 30,28 10,16" />
+            <polyline points="54,42 32,29 12,16" />
             {/* Screen-right arm bent across face toward left */}
-            <polyline points="52,40 66,34 44,24" />
+            <polyline points="54,42 71,36 47,26" />
             {/* Legs */}
-            <polyline points="50,62 39,78 35,92" />
-            <polyline points="50,62 61,78 66,92" />
+            <polyline points="52,63 40,78 35,92" />
+            <polyline points="52,63 64,78 70,92" />
+            {/* Bold left-pointing directional arrow */}
+            {showArrows && (
+              <g stroke={arrowStroke} strokeWidth="4.5" opacity="0.96">
+                <line x1="34" y1="53" x2="9" y2="53" />
+                <polyline points="17,45 8,53 17,61" />
+              </g>
+            )}
           </>
         );
 
       case 'right_dab':
         return (
           <>
-            <circle cx="46" cy="28" r="8" fill={stroke} />
-            <line x1="48" y1="36" x2="50" y2="62" />
+            <circle cx="44" cy="29" r="8.5" fill={stroke} stroke="none" />
+            <line x1="46" y1="38" x2="48" y2="63" />
             {/* Screen-right arm extended high-right */}
-            <polyline points="48,40 70,28 90,16" />
+            <polyline points="46,42 68,29 88,16" />
             {/* Screen-left arm bent across face toward right */}
-            <polyline points="48,40 34,34 56,24" />
+            <polyline points="46,42 29,36 53,26" />
             {/* Legs */}
-            <polyline points="50,62 39,78 34,92" />
-            <polyline points="50,62 61,78 65,92" />
+            <polyline points="48,63 36,78 30,92" />
+            <polyline points="48,63 60,78 65,92" />
+            {/* Bold right-pointing directional arrow */}
+            {showArrows && (
+              <g stroke={arrowStroke} strokeWidth="4.5" opacity="0.96">
+                <line x1="66" y1="53" x2="91" y2="53" />
+                <polyline points="83,45 92,53 83,61" />
+              </g>
+            )}
           </>
         );
 
       case 'squat':
         return (
           <>
-            <circle cx="50" cy="36" r="8" fill={stroke} />
-            <line x1="50" y1="44" x2="50" y2="68" />
-            {/* Arms out forward/side for balance */}
-            <polyline points="50,49 32,48 20,44" />
-            <polyline points="50,49 68,48 80,44" />
+            <circle cx="50" cy="39" r="8.5" fill={stroke} stroke="none" />
+            <line x1="50" y1="48" x2="50" y2="69" />
+            {/* Arms out for balance */}
+            <polyline points="50,52 33,50 22,46" />
+            <polyline points="50,52 67,50 78,46" />
             {/* Deep bent squat knees */}
-            <polyline points="50,68 28,74 34,92" />
-            <polyline points="50,68 72,74 66,92" />
-            {/* Down arrow hint */}
-            <path d="M50,12 L50,22 M44,18 L50,24 L56,18" strokeWidth="3" opacity="0.7" />
+            <polyline points="50,69 27,75 33,92" />
+            <polyline points="50,69 73,75 67,92" />
+            {/* Bold dual downward arrows */}
+            {showArrows && (
+              <g stroke={arrowStroke} strokeWidth="4.2" opacity="0.95">
+                <line x1="18" y1="12" x2="18" y2="32" />
+                <polyline points="12,25 18,33 24,25" />
+                <line x1="82" y1="12" x2="82" y2="32" />
+                <polyline points="76,25 82,33 88,25" />
+              </g>
+            )}
           </>
         );
 
       case 'disco_right':
         return (
           <>
-            <circle cx="48" cy="24" r="8" fill={stroke} />
-            <line x1="48" y1="32" x2="50" y2="62" />
+            <circle cx="46" cy="25" r="8.5" fill={stroke} stroke="none" />
+            <line x1="46" y1="34" x2="48" y2="63" />
             {/* High-right disco point */}
-            <polyline points="48,38 66,24 84,10" />
+            <polyline points="46,40 65,26 83,12" />
             {/* Left hand on hip */}
-            <polyline points="48,38 30,50 42,60" />
+            <polyline points="46,40 27,51 40,61" />
             {/* Legs */}
-            <polyline points="50,62 38,78 34,92" />
-            <polyline points="50,62 60,78 66,92" />
-            <circle cx="85" cy="9" r="3.5" fill="#ffe600" stroke="none" />
+            <polyline points="48,63 36,78 32,92" />
+            <polyline points="48,63 60,78 66,92" />
+            {showArrows && (
+              <g stroke="#ffe600" strokeWidth="4.2" opacity="0.98">
+                <line x1="72" y1="46" x2="89" y2="29" />
+                <polyline points="79,28 90,28 90,39" />
+              </g>
+            )}
+            <circle cx="85" cy="11" r="4.5" fill="#ffe600" stroke="none" />
           </>
         );
 
       case 'disco_left':
         return (
           <>
-            <circle cx="52" cy="24" r="8" fill={stroke} />
-            <line x1="52" y1="32" x2="50" y2="62" />
+            <circle cx="54" cy="25" r="8.5" fill={stroke} stroke="none" />
+            <line x1="54" y1="34" x2="52" y2="63" />
             {/* High-left disco point */}
-            <polyline points="52,38 34,24 16,10" />
+            <polyline points="54,40 35,26 17,12" />
             {/* Right hand on hip */}
-            <polyline points="52,38 70,50 58,60" />
+            <polyline points="54,40 73,51 60,61" />
             {/* Legs */}
-            <polyline points="50,62 40,78 34,92" />
-            <polyline points="50,62 62,78 66,92" />
-            <circle cx="15" cy="9" r="3.5" fill="#ffe600" stroke="none" />
+            <polyline points="52,63 40,78 34,92" />
+            <polyline points="52,63 64,78 68,92" />
+            {showArrows && (
+              <g stroke="#ffe600" strokeWidth="4.2" opacity="0.98">
+                <line x1="28" y1="46" x2="11" y2="29" />
+                <polyline points="21,28 10,28 10,39" />
+              </g>
+            )}
+            <circle cx="15" cy="11" r="4.5" fill="#ffe600" stroke="none" />
           </>
         );
 
       case 'star_jump':
         return (
           <>
-            <circle cx="50" cy="24" r="8" fill={stroke} />
-            <line x1="50" y1="32" x2="50" y2="60" />
+            <circle cx="50" cy="25" r="8.5" fill={stroke} stroke="none" />
+            <line x1="50" y1="34" x2="50" y2="60" />
             {/* Wide X arms */}
-            <polyline points="50,38 32,26 14,12" />
-            <polyline points="50,38 68,26 86,12" />
+            <polyline points="50,40 32,27 14,13" />
+            <polyline points="50,40 68,27 86,13" />
             {/* Wide X legs */}
-            <polyline points="50,60 34,76 18,92" />
-            <polyline points="50,60 66,76 82,92" />
+            <polyline points="50,60 34,76 18,91" />
+            <polyline points="50,60 66,76 82,91" />
+            {showArrows && (
+              <g stroke={arrowStroke} strokeWidth="3.8" opacity="0.92">
+                <polyline points="8,24 8,10 22,10" />
+                <polyline points="78,10 92,10 92,24" />
+                <polyline points="8,76 8,90 22,90" />
+                <polyline points="78,90 92,90 92,76" />
+              </g>
+            )}
           </>
         );
     }
@@ -154,12 +214,12 @@ export const PoseSilhouette: React.FC<PoseSilhouetteProps> = ({
       viewBox="0 0 100 100"
       fill="none"
       stroke={stroke}
-      strokeWidth="6.5"
+      strokeWidth="7.5"
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={className}
+      className={`pose-svg ${className ?? ''}`}
       style={{
-        filter: `drop-shadow(0 0 6px ${stroke})`
+        filter: `drop-shadow(0 0 7px ${stroke})`
       }}
       aria-hidden="true"
     >
