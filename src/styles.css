@@ -30,14 +30,15 @@ body,
   user-select: none;
 }
 
-.hidden-video {
-  position: fixed;
-  left: -9999px;
-  top: 0;
-  width: 320px;
-  height: 180px;
-  opacity: 0.001;
+.stage-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.01;
   pointer-events: none;
+  z-index: 0;
 }
 
 .arena-app {
@@ -389,6 +390,8 @@ body,
 }
 
 .arena-canvas {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;

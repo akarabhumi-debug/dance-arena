@@ -877,9 +877,6 @@ export const App: React.FC = () => {
 
   return (
     <div className="arena-app">
-      {/* Hidden webcam video source */}
-      <video ref={videoRef} autoPlay playsInline muted className="hidden-video" />
-
       {/* Top Arcade Header & Live Scorebars */}
       <header className="arena-header">
         <div className="brand-block">
@@ -959,9 +956,15 @@ export const App: React.FC = () => {
               {trackerStatus === 'ready'
                 ? 'BODY TRACKING READY'
                 : trackerStatus === 'error'
-                  ? 'TRACKER FALLBACK'
+                  ? 'TRACKER ERROR'
                   : 'LOADING TRACKING ENGINE...'}
             </span>
+            {cameraStatus === 'ready' && p1Stats.detected && (
+              <span className="player-tag cyan">P1 LOCKED</span>
+            )}
+            {cameraStatus === 'ready' && mode === '2p' && p2Stats.detected && (
+              <span className="player-tag magenta">P2 LOCKED</span>
+            )}
             {cameraStatus === 'demo' && (
               <span className="demo-badge">VIRTUAL DANCERS ACTIVE</span>
             )}
@@ -1025,6 +1028,8 @@ export const App: React.FC = () => {
 
       {/* Main Dual-Zone Stage Canvas */}
       <main className="stage-wrapper">
+        {/* Keep live webcam video in-viewport behind canvas so browsers always decode 60fps frames for MediaPipe */}
+        <video ref={videoRef} autoPlay playsInline muted className="stage-video" />
         <canvas ref={canvasRef} className="arena-canvas" />
 
         {/* Camera Permission / Setup Gate Overlay */}

@@ -20,6 +20,7 @@ export class PoseTracker {
   private initializing: Promise<void> | null = null;
   private currentNumPoses = 2;
   private lastVideoTime = -1;
+  private lastDetectMs = 0;
   private lastTimestampMs = 0;
   private updatingOptions = false;
   private consecutiveErrors = 0;
@@ -36,6 +37,7 @@ export class PoseTracker {
 
   public resetVideoState(): void {
     this.lastVideoTime = -1;
+    this.lastDetectMs = 0;
   }
 
   public async init(numPoses: 1 | 2 = 2): Promise<void> {
@@ -80,9 +82,9 @@ export class PoseTracker {
           },
           runningMode: 'VIDEO',
           numPoses,
-          minPoseDetectionConfidence: 0.45,
-          minPosePresenceConfidence: 0.45,
-          minTrackingConfidence: 0.45
+          minPoseDetectionConfidence: 0.35,
+          minPosePresenceConfidence: 0.35,
+          minTrackingConfidence: 0.35
         });
 
       if (forceCpu) {
@@ -98,6 +100,7 @@ export class PoseTracker {
 
       this.consecutiveErrors = 0;
       this.lastVideoTime = -1;
+      this.lastDetectMs = 0;
       this.ready = true;
     } catch (err) {
       this.ready = false;
@@ -135,8 +138,12 @@ export class PoseTracker {
   public detect(video: HTMLVideoElement, timestampMs: number, mode: GameMode): ZonePoses | null {
     if (!this.landmarker || !this.ready || this.updatingOptions) return null;
     if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return null;
-    if (video.currentTime === this.lastVideoTime) return null;
+
+    // Run on every new video frame, OR at ~30fps even if a camera/browser stalls video.currentTime
+    const frameChanged = video.currentTime !== this.lastVideoTime;
+    if (!frameChanged && timestampMs - this.lastDetectMs < 33) return null;
     this.lastVideoTime = video.currentTime;
+    this.lastDetectMs = timestampMs;
 
     // Guarantee strictly increasing integer timestamps required by MediaPipe VIDEO mode
     const safeTs = Math.max(Math.floor(timestampMs), this.lastTimestampMs + 1);
