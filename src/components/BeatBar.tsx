@@ -1,39 +1,45 @@
 import React from 'react';
-import { POSE_MAP } from '../engine/poses';
-import type { BeatNote } from '../types/game';
+import { beatsPerPoseForDensity, POSE_MAP } from '../engine/poses';
+import type { BeatNote, PoseDensity } from '../types/game';
 import { PoseSilhouette } from './PoseSilhouette';
 
 interface BeatBarProps {
   notes: BeatNote[];
   elapsedSec: number;
   bpm: number;
+  density: PoseDensity;
   beatPulse: number;
   isPlaying: boolean;
 }
 
-const LOOKAHEAD_SEC = 5.2; // How many seconds of upcoming notes fit across the track
 const HIT_ZONE_PCT = 16; // Hit target sits at 16% from left edge
 
 export const BeatBar: React.FC<BeatBarProps> = ({
   notes,
   elapsedSec,
   bpm,
+  density,
   beatPulse,
   isPlaying
 }) => {
+  const beatDur = 60 / bpm;
+  const poseIntervalSec = beatDur * beatsPerPoseForDensity(density);
+  // Scale scroll window dynamically so cards stay crisply spaced even at 180 BPM + CRAZY
+  const lookaheadSec = Math.max(2.6, Math.min(4.8, poseIntervalSec * 5.2));
+  const hitGlowWindow = Math.min(0.32, poseIntervalSec * 0.45);
+
   const activeNote = notes.find(
-    (n) => Math.abs(n.hitTime - elapsedSec) < 0.45
+    (n) => Math.abs(n.hitTime - elapsedSec) < hitGlowWindow
   );
-  const nextNote = notes.find((n) => n.hitTime >= elapsedSec - 0.25);
+  const nextNote = notes.find((n) => n.hitTime >= elapsedSec - hitGlowWindow);
   const featuredPose = nextNote ? POSE_MAP[nextNote.poseId] : null;
 
   // Render subtle beat grid markers synced to BPM
-  const beatDur = 60 / bpm;
   const firstBeatIdx = Math.max(0, Math.floor((elapsedSec - 0.8) / beatDur));
   const beatTicks: Array<{ idx: number; pct: number; isDownbeat: boolean }> = [];
-  for (let b = firstBeatIdx; b < firstBeatIdx + 18; b++) {
+  for (let b = firstBeatIdx; b < firstBeatIdx + 24; b++) {
     const dt = b * beatDur - elapsedSec;
-    const pct = HIT_ZONE_PCT + (dt / LOOKAHEAD_SEC) * (100 - HIT_ZONE_PCT);
+    const pct = HIT_ZONE_PCT + (dt / lookaheadSec) * (100 - HIT_ZONE_PCT);
     if (pct >= 2 && pct <= 99) {
       beatTicks.push({ idx: b, pct, isDownbeat: b % 4 === 0 });
     }
@@ -84,12 +90,12 @@ export const BeatBar: React.FC<BeatBarProps> = ({
         {/* Scrolling Pose Cards */}
         {notes.map((note) => {
           const dt = note.hitTime - elapsedSec;
-          if (dt < -0.65 || dt > LOOKAHEAD_SEC + 0.4) return null;
+          if (dt < -0.55 || dt > lookaheadSec + 0.35) return null;
 
-          const leftPct = HIT_ZONE_PCT + (dt / LOOKAHEAD_SEC) * (100 - HIT_ZONE_PCT);
+          const leftPct = HIT_ZONE_PCT + (dt / lookaheadSec) * (100 - HIT_ZONE_PCT);
           const pose = POSE_MAP[note.poseId];
-          const inWindow = Math.abs(dt) <= 0.28;
-          const passed = dt < -0.28;
+          const inWindow = Math.abs(dt) <= hitGlowWindow;
+          const passed = dt < -hitGlowWindow;
 
           return (
             <div

@@ -3,6 +3,7 @@ import type {
   BpmOption,
   NormalizedLandmark,
   PoseDefinition,
+  PoseDensity,
   PoseEvaluation,
   PoseId
 } from '../types/game';
@@ -377,14 +378,29 @@ export function evaluatePose(
   };
 }
 
+export function beatsPerPoseForDensity(density: PoseDensity): number {
+  switch (density) {
+    case 'normal':
+      return 3;
+    case 'fast':
+      return 2;
+    case 'crazy':
+      return 1.5;
+  }
+}
+
 /**
- * Generates a rhythmic sequence of dance pose beat notes synced to BPM.
+ * Generates a rhythmic sequence of dance pose beat notes synced to BPM and chosen density.
  */
-export function generateBeatChart(durationSec: number, bpm: BpmOption | number): BeatNote[] {
+export function generateBeatChart(
+  durationSec: number,
+  bpm: BpmOption | number,
+  density: PoseDensity = 'fast'
+): BeatNote[] {
   const beatDur = 60 / bpm;
-  const beatsPerPose = 4; // 1 bar per pose so players can transition smoothly
-  const startBeat = 8; // 2 bars lead-in so first icon visibly scrolls across beat bar
-  const endTime = Math.max(12, durationSec - 1.5);
+  const beatsPerPose = beatsPerPoseForDensity(density);
+  const startBeat = 4; // 1 bar lead-in so poses begin fast after DANCE!
+  const endTime = Math.max(10, durationSec - 1.0);
 
   const sequencePool: PoseId[] = [
     'hands_up',
@@ -397,14 +413,31 @@ export function generateBeatChart(durationSec: number, bpm: BpmOption | number):
     'star_jump'
   ];
 
+  // Energetic rapid-fire pairs that feel awesome back-to-back in Fast / Crazy modes
+  const comboFollowUps: Partial<Record<PoseId, PoseId[]>> = {
+    left_dab: ['right_dab', 'hands_up', 'disco_right'],
+    right_dab: ['left_dab', 'star_jump', 'disco_left'],
+    disco_right: ['disco_left', 'hands_up', 't_pose'],
+    disco_left: ['disco_right', 'star_jump', 't_pose'],
+    squat: ['hands_up', 'star_jump', 't_pose']
+  };
+
   const notes: BeatNote[] = [];
   let beatIndex = startBeat;
-  let prevPose: PoseId | null = null;
+  let prevPose: PoseId | null = null as PoseId | null;
   let id = 1;
 
   while (beatIndex * beatDur <= endTime) {
-    // Pick a varied pose without immediate repeat
-    let candidate: PoseId = sequencePool[Math.floor(Math.random() * sequencePool.length)];
+    let candidate: PoseId;
+    const followUps: PoseId[] | undefined =
+      prevPose ? comboFollowUps[prevPose] : undefined;
+
+    if (followUps && followUps.length > 0 && density !== 'normal' && Math.random() < 0.45) {
+      candidate = followUps[Math.floor(Math.random() * followUps.length)];
+    } else {
+      candidate = sequencePool[Math.floor(Math.random() * sequencePool.length)];
+    }
+
     if (prevPose !== null && candidate === prevPose) {
       const nextIdx: number =
         (sequencePool.indexOf(candidate) + 1 + Math.floor(Math.random() * 3)) %

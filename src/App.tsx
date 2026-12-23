@@ -24,6 +24,7 @@ import {
   type SparkParticle
 } from './engine/canvasRenderer';
 import {
+  beatsPerPoseForDensity,
   evaluatePose,
   FUNNY_CAPTIONS,
   generateBeatChart,
@@ -43,6 +44,7 @@ import type {
   NormalizedLandmark,
   PlayerId,
   PlayerStats,
+  PoseDensity,
   PoseId,
   SnapshotItem
 } from './types/game';
@@ -81,6 +83,7 @@ export const App: React.FC = () => {
   const [mode, setMode] = useState<GameMode>('2p');
   const [phase, setPhase] = useState<GamePhase>('lobby');
   const [bpm, setBpm] = useState<BpmOption>(120);
+  const [density, setDensity] = useState<PoseDensity>('fast');
   const [durationSec, setDurationSec] = useState<number>(45);
   const [muted, setMuted] = useState<boolean>(false);
 
@@ -118,6 +121,7 @@ export const App: React.FC = () => {
   const phaseRef = useRef<GamePhase>(phase);
   const cameraStatusRef = useRef<CameraStatus>(cameraStatus);
   const effectiveBpmRef = useRef<number>(bpm);
+  const densityRef = useRef<PoseDensity>(density);
   const songDurationRef = useRef<number>(durationSec);
 
   const p1StatsRef = useRef<PlayerStats>(createInitialStats(1));
@@ -156,6 +160,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     effectiveBpmRef.current = activeBpm;
   }, [activeBpm]);
+
+  useEffect(() => {
+    densityRef.current = density;
+  }, [density]);
 
   useEffect(() => {
     songDurationRef.current = effectiveDuration;
@@ -417,7 +425,11 @@ export const App: React.FC = () => {
     setP1Stats({ ...p1StatsRef.current });
     setP2Stats({ ...p2StatsRef.current });
 
-    const chart = generateBeatChart(songDurationRef.current, effectiveBpmRef.current);
+    const chart = generateBeatChart(
+      songDurationRef.current,
+      effectiveBpmRef.current,
+      densityRef.current
+    );
     notesRef.current = chart;
     setNotesState(chart);
     effectsRef.current = [];
@@ -544,23 +556,29 @@ export const App: React.FC = () => {
       const pulse = audio ? audio.getBeatPulse() : 0;
       const vizBars = audio ? audio.getVisualizerBars(24) : [];
 
+      const poseIntervalSec =
+        (60 / effectiveBpmRef.current) * beatsPerPoseForDensity(densityRef.current);
+      const hitWindowSec = Math.min(HIT_WINDOW_SEC, poseIntervalSec * 0.44);
+
       // Find upcoming active pose for live scoring & Demo virtual dancers
       const upcomingNote = isPlaying
-        ? notesRef.current.find((n) => n.hitTime >= elapsed - HIT_WINDOW_SEC)
+        ? notesRef.current.find((n) => n.hitTime >= elapsed - hitWindowSec)
         : null;
 
       // 1. Acquire Poses (Real MediaPipe PoseLandmarker OR Virtual Demo Dancers)
       if (cameraStatusRef.current === 'demo') {
         const demoTime = nowMs * 0.001;
+        const p1Lead = Math.min(1.0, poseIntervalSec * 0.72);
+        const p2Lead = Math.min(0.85, poseIntervalSec * 0.62);
         const p1TargetPose: PoseId | null = upcomingNote
-          ? upcomingNote.hitTime - elapsed < 1.15
+          ? upcomingNote.hitTime - elapsed < p1Lead
             ? upcomingNote.poseId
             : null
           : null;
         // Give Player 2 a slight playful delay/variation so battles feel lively
         const p2ShouldHit = upcomingNote && (upcomingNote.id % 5 !== 0);
         const p2TargetPose: PoseId | null = p2ShouldHit
-          ? upcomingNote.hitTime - elapsed < 1.0
+          ? upcomingNote.hitTime - elapsed < p2Lead
             ? upcomingNote.poseId
             : null
           : null;
@@ -608,7 +626,7 @@ export const App: React.FC = () => {
           const dt = elapsed - note.hitTime;
 
           // Record peak pose match score inside the generous hit window
-          if (Math.abs(dt) <= HIT_WINDOW_SEC) {
+          if (Math.abs(dt) <= hitWindowSec) {
             if (!note.evaluatedP1) {
               const s1 = evaluatePose(p1PoseRef.current, note.poseId).score;
               if (s1 > note.peakScoreP1) note.peakScoreP1 = s1;
@@ -620,7 +638,7 @@ export const App: React.FC = () => {
           }
 
           // Finalize grade right after hit window closes (or early if player nails >= 88% on beat!)
-          if (!note.evaluatedP1 && (dt > HIT_WINDOW_SEC || (dt >= -0.04 && note.peakScoreP1 >= 88))) {
+          if (!note.evaluatedP1 && (dt > hitWindowSec || (dt >= -0.04 && note.peakScoreP1 >= 88))) {
             note.evaluatedP1 = true;
             gradePlayerNote(1, note, note.peakScoreP1);
           }
@@ -628,7 +646,7 @@ export const App: React.FC = () => {
           if (
             modeRef.current === '2p' &&
             !note.evaluatedP2 &&
-            (dt > HIT_WINDOW_SEC || (dt >= -0.04 && note.peakScoreP2 >= 88))
+            (dt > hitWindowSec || (dt >= -0.04 && note.peakScoreP2 >= 88))
           ) {
             note.evaluatedP2 = true;
             gradePlayerNote(2, note, note.peakScoreP2);
@@ -1016,6 +1034,28 @@ export const App: React.FC = () => {
               {trackError && <div className="track-error">{trackError}</div>}
             </div>
 
+            <div className="lobby-dock-section compact">
+              <span className="dock-label">POSE DENSITY</span>
+              <div className="bpm-row">
+                {(
+                  [
+                    { id: 'normal', label: 'NORMAL' },
+                    { id: 'fast', label: 'FAST' },
+                    { id: 'crazy', label: 'CRAZY' }
+                  ] as Array<{ id: PoseDensity; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`chip-btn ${opt.id === 'crazy' ? 'hyper' : ''} ${density === opt.id ? 'active' : ''}`}
+                    onClick={() => setDensity(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {!customTrack && (
               <div className="lobby-dock-section compact">
                 <span className="dock-label">LENGTH</span>
@@ -1088,6 +1128,7 @@ export const App: React.FC = () => {
           notes={notesState}
           elapsedSec={elapsedSec}
           bpm={activeBpm}
+          density={density}
           beatPulse={beatPulse}
           isPlaying={phase === 'playing'}
         />
