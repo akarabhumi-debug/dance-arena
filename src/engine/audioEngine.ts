@@ -4,13 +4,17 @@ const BASS_PROGRESSIONS: Record<BpmOption, number[]> = {
   // MIDI notes for upbeat arcade synthwave progressions (16 steps = 1 bar, 4 bars = 64 steps)
   100: [45, 45, 52, 48, 41, 41, 48, 45, 43, 43, 50, 47, 48, 48, 52, 55],
   120: [48, 48, 55, 51, 44, 44, 51, 48, 46, 46, 53, 50, 43, 43, 50, 55],
-  140: [50, 50, 57, 53, 46, 46, 53, 50, 48, 48, 55, 52, 45, 45, 52, 57]
+  140: [50, 50, 57, 53, 46, 46, 53, 50, 48, 48, 55, 52, 45, 45, 52, 57],
+  160: [52, 52, 59, 55, 48, 48, 55, 52, 50, 50, 57, 54, 47, 47, 54, 59],
+  180: [53, 53, 60, 56, 49, 49, 56, 53, 51, 51, 58, 55, 48, 48, 55, 60]
 };
 
 const ARP_NOTES: Record<BpmOption, number[]> = {
   100: [69, 72, 76, 81, 76, 72, 74, 76, 65, 69, 72, 77, 72, 69, 71, 74],
   120: [72, 75, 79, 84, 79, 75, 77, 79, 68, 72, 75, 80, 79, 75, 74, 79],
-  140: [74, 77, 81, 86, 81, 77, 79, 81, 70, 74, 77, 82, 81, 77, 76, 81]
+  140: [74, 77, 81, 86, 81, 77, 79, 81, 70, 74, 77, 82, 81, 77, 76, 81],
+  160: [76, 79, 83, 88, 83, 79, 81, 83, 72, 76, 79, 84, 83, 79, 78, 83],
+  180: [77, 80, 84, 89, 84, 80, 82, 84, 73, 77, 80, 85, 84, 80, 79, 84]
 };
 
 function midiToFreq(midi: number): number {
@@ -48,7 +52,7 @@ function estimateBpmFromBuffer(buffer: AudioBuffer): number {
 
   const fps = sampleRate / hop;
   const minBpm = 85;
-  const maxBpm = 165;
+  const maxBpm = 195;
   const minLag = Math.floor((60 / maxBpm) * fps);
   const maxLag = Math.ceil((60 / minBpm) * fps);
 
@@ -67,7 +71,7 @@ function estimateBpmFromBuffer(buffer: AudioBuffer): number {
   }
 
   const estimated = Math.round((60 * fps) / bestLag);
-  return Math.max(85, Math.min(165, estimated));
+  return Math.max(85, Math.min(195, estimated));
 }
 
 export class DanceAudioEngine {
@@ -235,17 +239,34 @@ export class DanceAudioEngine {
     const stepInBar = step % 16;
     const barIndex = Math.floor(step / 16) % 4;
 
-    const bpmKey: BpmOption = this.bpm <= 110 ? 100 : this.bpm <= 130 ? 120 : 140;
+    const bpmKey: BpmOption =
+      this.bpm <= 110
+        ? 100
+        : this.bpm <= 130
+          ? 120
+          : this.bpm <= 150
+            ? 140
+            : this.bpm <= 170
+              ? 160
+              : 180;
     const bassSeq = BASS_PROGRESSIONS[bpmKey];
     const arpSeq = ARP_NOTES[bpmKey];
 
-    // 1. Four-on-the-floor punchy EDM kick (steps 0, 4, 8, 12) + syncopated kick on 14
-    if (stepInBar % 4 === 0 || (barIndex === 3 && stepInBar === 14)) {
+    // 1. Four-on-the-floor punchy EDM kick (steps 0, 4, 8, 12) + rave syncopation
+    if (
+      stepInBar % 4 === 0 ||
+      (barIndex === 3 && stepInBar === 14) ||
+      (this.bpm >= 160 && barIndex % 2 === 1 && stepInBar === 10)
+    ) {
       this.playKick(time);
     }
 
-    // 2. Crisp synth snare + clap on beats 2 & 4 (steps 4, 12)
-    if (stepInBar === 4 || stepInBar === 12) {
+    // 2. Crisp synth snare + clap on beats 2 & 4 (steps 4, 12) + hype fill at 180 BPM
+    if (
+      stepInBar === 4 ||
+      stepInBar === 12 ||
+      (this.bpm >= 180 && barIndex === 3 && stepInBar === 15)
+    ) {
       this.playSnare(time);
     }
 
@@ -253,7 +274,7 @@ export class DanceAudioEngine {
     if (stepInBar % 2 === 0) {
       this.playHiHat(time, stepInBar % 4 === 2);
     } else if (this.bpm >= 120) {
-      this.playHiHat(time, false, 0.08);
+      this.playHiHat(time, false, this.bpm >= 160 ? 0.12 : 0.08);
     }
 
     // 4. Driving synthwave bassline on 8th notes
@@ -264,10 +285,14 @@ export class DanceAudioEngine {
       this.playBass(time, midiToFreq(midi + octaveBump), stepDur * 1.75);
     }
 
-    // 5. Neon arcade arpeggio lead
-    if (stepInBar % 2 === 0 || (barIndex % 2 === 1 && stepInBar === 15)) {
+    // 5. Neon arcade arpeggio lead (16th-note overdrive on 160/180 BPM!)
+    if (
+      this.bpm >= 160 ||
+      stepInBar % 2 === 0 ||
+      (barIndex % 2 === 1 && stepInBar === 15)
+    ) {
       const arpMidi = arpSeq[(barIndex * 4 + stepInBar) % arpSeq.length];
-      this.playArp(time, midiToFreq(arpMidi), stepDur * 1.2);
+      this.playArp(time, midiToFreq(arpMidi), stepDur * (this.bpm >= 160 ? 0.95 : 1.2));
     }
   }
 

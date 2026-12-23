@@ -1,6 +1,6 @@
 export type GameMode = '2p' | 'solo';
 export type GamePhase = 'lobby' | 'countdown' | 'playing' | 'results';
-export type BpmOption = 100 | 120 | 140;
+export type BpmOption = 100 | 120 | 140 | 160 | 180;
 export type PlayerId = 1 | 2;
 export type HitGrade = 'PERFECT' | 'GOOD' | 'MISS';
 

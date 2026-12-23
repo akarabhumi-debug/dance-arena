@@ -949,11 +949,11 @@ export const App: React.FC = () => {
               </span>
 
               <div className="bpm-row">
-                {([100, 120, 140] as BpmOption[]).map((opt) => (
+                {([100, 120, 140, 160, 180] as BpmOption[]).map((opt) => (
                   <button
                     key={opt}
                     type="button"
-                    className={`chip-btn ${(!customTrack || !useCustomBpm) && bpm === opt ? 'active' : ''}`}
+                    className={`chip-btn ${opt >= 160 ? 'hyper' : ''} ${(!customTrack || !useCustomBpm) && bpm === opt ? 'active' : ''}`}
                     onClick={() => {
                       setBpm(opt);
                       if (customTrack) setUseCustomBpm(false);
