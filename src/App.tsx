@@ -86,6 +86,7 @@ export const App: React.FC = () => {
   const [density, setDensity] = useState<PoseDensity>('fast');
   const [durationSec, setDurationSec] = useState<number>(45);
   const [muted, setMuted] = useState<boolean>(false);
+  const [beatClick, setBeatClick] = useState<boolean>(false);
 
   // Custom local MP3 track state
   const [customTrack, setCustomTrack] = useState<CustomTrackInfo | null>(null);
@@ -104,7 +105,6 @@ export const App: React.FC = () => {
   const [p2Stats, setP2Stats] = useState<PlayerStats>(() => createInitialStats(2));
   const [notesState, setNotesState] = useState<BeatNote[]>([]);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
-  const [beatPulse, setBeatPulse] = useState<number>(0);
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
   const [previewPlaying, setPreviewPlaying] = useState<boolean>(false);
 
@@ -137,12 +137,27 @@ export const App: React.FC = () => {
 
   const snapshotsRef = useRef<SnapshotItem[]>([]);
   const snapshotScheduleRef = useRef<Array<{ time: number; taken: boolean }>>([]);
-  const countdownTimersRef = useRef<number[]>([]);
+  const countInRef = useRef<{ countInSec: number; beatsPerCount: number; beatDur: number }>({
+    countInSec: 2,
+    beatsPerCount: 1,
+    beatDur: 0.5
+  });
+  const lastCountdownValRef = useRef<3 | 2 | 1 | 0>(3);
 
   const activeBpm = customTrack && useCustomBpm ? customTrack.detectedBpm : bpm;
+  const beatOffsetSec = customTrack ? customTrack.beatOffsetSec : 0;
   const effectiveDuration = customTrack
     ? Math.min(Math.max(25, Math.floor(customTrack.durationSec)), 120)
     : durationSec;
+
+  const getBeatBarClock = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return { elapsedSec: 0, beatPulse: 0 };
+    return {
+      elapsedSec: audio.getElapsedSec(),
+      beatPulse: audio.getBeatPulse()
+    };
+  }, []);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -169,6 +184,10 @@ export const App: React.FC = () => {
     songDurationRef.current = effectiveDuration;
   }, [effectiveDuration]);
 
+  useEffect(() => {
+    audioRef.current?.setBeatClick(beatClick);
+  }, [beatClick]);
+
   // Initialize Audio Engine & MediaPipe PoseLandmarker on mount
   useEffect(() => {
     audioRef.current = new DanceAudioEngine();
@@ -191,7 +210,6 @@ export const App: React.FC = () => {
 
     return () => {
       cancelled = true;
-      countdownTimersRef.current.forEach((t) => clearTimeout(t));
       audioRef.current?.stop();
       tracker.dispose();
       if (streamRef.current) {
@@ -412,12 +430,11 @@ export const App: React.FC = () => {
 
     // Stop lobby preview if playing
     setPreviewPlaying(false);
-    audioRef.current?.stop();
-    audioRef.current?.ensureContext();
-
-    // Clear any pending countdown timers
-    countdownTimersRef.current.forEach((t) => clearTimeout(t));
-    countdownTimersRef.current = [];
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.stop();
+    audio.ensureContext();
+    audio.setBeatClick(beatClick);
 
     // Reset player stats & battle state
     p1StatsRef.current = createInitialStats(1);
@@ -425,10 +442,12 @@ export const App: React.FC = () => {
     setP1Stats({ ...p1StatsRef.current });
     setP2Stats({ ...p2StatsRef.current });
 
+    const trackOffset = customTrack ? customTrack.beatOffsetSec : 0;
     const chart = generateBeatChart(
       songDurationRef.current,
       effectiveBpmRef.current,
-      densityRef.current
+      densityRef.current,
+      trackOffset
     );
     notesRef.current = chart;
     setNotesState(chart);
@@ -446,39 +465,21 @@ export const App: React.FC = () => {
     }));
     snapshotScheduleRef.current = slots;
 
-    // Start 3 - 2 - 1 - DANCE! countdown
-    setPhase('countdown');
+    // Start BPM-locked AudioContext count-in (3 - 2 - 1 - DANCE! -> Beat 0 seamlessly)
+    countInRef.current = audio.startBattleWithCountIn(
+      effectiveBpmRef.current,
+      customTrack
+    );
+    lastCountdownValRef.current = 3;
     setCountdownVal(3);
-    audioRef.current?.playCountdownBeep(3);
-
-    const t2 = window.setTimeout(() => {
-      setCountdownVal(2);
-      audioRef.current?.playCountdownBeep(2);
-    }, 850);
-
-    const t1 = window.setTimeout(() => {
-      setCountdownVal(1);
-      audioRef.current?.playCountdownBeep(1);
-    }, 1700);
-
-    const tGo = window.setTimeout(() => {
-      setCountdownVal(0);
-      audioRef.current?.playCountdownBeep(0);
-    }, 2550);
-
-    const tStart = window.setTimeout(() => {
-      setPhase('playing');
-      audioRef.current?.startTrack(effectiveBpmRef.current, customTrack);
-    }, 3100);
-
-    countdownTimersRef.current = [t2, t1, tGo, tStart];
-  }, [customTrack, requestCamera]);
+    phaseRef.current = 'countdown';
+    setPhase('countdown');
+  }, [beatClick, customTrack, requestCamera]);
 
   const stopToLobby = useCallback(() => {
-    countdownTimersRef.current.forEach((t) => clearTimeout(t));
-    countdownTimersRef.current = [];
     audioRef.current?.stop();
     setPreviewPlaying(false);
+    phaseRef.current = 'lobby';
     setPhase('lobby');
   }, []);
 
@@ -551,8 +552,29 @@ export const App: React.FC = () => {
         canvas.height = targetH;
       }
 
-      const isPlaying = phaseRef.current === 'playing';
-      const elapsed = isPlaying && audio ? audio.getElapsedSec() : 0;
+      let isPlaying = phaseRef.current === 'playing';
+      const isCountingIn = phaseRef.current === 'countdown';
+      const rawElapsed = (isPlaying || isCountingIn) && audio ? audio.getElapsedSec() : 0;
+
+      // Drive 3-2-1-DANCE! countdown strictly from AudioContext clock so Beat 0 drops dead-on!
+      if (isCountingIn) {
+        const { countInSec, beatsPerCount, beatDur } = countInRef.current;
+        const stepSec = beatsPerCount * beatDur;
+        const elapsedSinceCountStart = rawElapsed + countInSec;
+        const stepIdx = Math.floor(elapsedSinceCountStart / stepSec);
+        const displayVal = Math.max(0, Math.min(3, 3 - stepIdx)) as 3 | 2 | 1 | 0;
+        if (displayVal !== lastCountdownValRef.current) {
+          lastCountdownValRef.current = displayVal;
+          setCountdownVal(displayVal);
+        }
+        if (rawElapsed >= 0) {
+          phaseRef.current = 'playing';
+          isPlaying = true;
+          setPhase('playing');
+        }
+      }
+
+      const elapsed = isPlaying ? Math.max(0, rawElapsed) : 0;
       const pulse = audio ? audio.getBeatPulse() : 0;
       const vizBars = audio ? audio.getVisualizerBars(24) : [];
 
@@ -561,9 +583,10 @@ export const App: React.FC = () => {
       const hitWindowSec = Math.min(HIT_WINDOW_SEC, poseIntervalSec * 0.44);
 
       // Find upcoming active pose for live scoring & Demo virtual dancers
-      const upcomingNote = isPlaying
-        ? notesRef.current.find((n) => n.hitTime >= elapsed - hitWindowSec)
-        : null;
+      const upcomingNote =
+        isPlaying || isCountingIn
+          ? notesRef.current.find((n) => n.hitTime >= rawElapsed - hitWindowSec)
+          : null;
 
       // 1. Acquire Poses (Real MediaPipe PoseLandmarker OR Virtual Demo Dancers)
       if (cameraStatusRef.current === 'demo') {
@@ -571,14 +594,14 @@ export const App: React.FC = () => {
         const p1Lead = Math.min(1.0, poseIntervalSec * 0.72);
         const p2Lead = Math.min(0.85, poseIntervalSec * 0.62);
         const p1TargetPose: PoseId | null = upcomingNote
-          ? upcomingNote.hitTime - elapsed < p1Lead
+          ? upcomingNote.hitTime - rawElapsed < p1Lead
             ? upcomingNote.poseId
             : null
           : null;
         // Give Player 2 a slight playful delay/variation so battles feel lively
         const p2ShouldHit = upcomingNote && (upcomingNote.id % 5 !== 0);
         const p2TargetPose: PoseId | null = p2ShouldHit
-          ? upcomingNote.hitTime - elapsed < p2Lead
+          ? upcomingNote.hitTime - rawElapsed < p2Lead
             ? upcomingNote.poseId
             : null
           : null;
@@ -637,17 +660,21 @@ export const App: React.FC = () => {
             }
           }
 
-          // Finalize grade right after hit window closes (or early if player nails >= 88% on beat!)
-          if (!note.evaluatedP1 && (dt > hitWindowSec || (dt >= -0.04 && note.peakScoreP1 >= 88))) {
+          // Snappy ON-BEAT grading: fire PERFECT right on Beat (dt >= 0), GOOD cleanly at dt >= 0.06, or finalize at +hitWindowSec
+          const p1Ready =
+            dt > hitWindowSec ||
+            (dt >= 0 && note.peakScoreP1 >= PERFECT_THRESHOLD) ||
+            (dt >= 0.06 && note.peakScoreP1 >= GOOD_THRESHOLD);
+          if (!note.evaluatedP1 && p1Ready) {
             note.evaluatedP1 = true;
             gradePlayerNote(1, note, note.peakScoreP1);
           }
 
-          if (
-            modeRef.current === '2p' &&
-            !note.evaluatedP2 &&
-            (dt > hitWindowSec || (dt >= -0.04 && note.peakScoreP2 >= 88))
-          ) {
+          const p2Ready =
+            dt > hitWindowSec ||
+            (dt >= 0 && note.peakScoreP2 >= PERFECT_THRESHOLD) ||
+            (dt >= 0.06 && note.peakScoreP2 >= GOOD_THRESHOLD);
+          if (modeRef.current === '2p' && !note.evaluatedP2 && p2Ready) {
             note.evaluatedP2 = true;
             gradePlayerNote(2, note, note.peakScoreP2);
           }
@@ -724,10 +751,9 @@ export const App: React.FC = () => {
         }
       }
 
-      // 6. Throttle React HUD state updates (~30Hz for silky beat bar & scorebars without waste)
-      if (nowMs - lastHudSync > 32) {
+      // 6. Update React scoreboard & timer HUD (~15Hz; BeatBar runs at its own direct 60fps!)
+      if (nowMs - lastHudSync > 60) {
         lastHudSync = nowMs;
-        setBeatPulse(pulse);
         if (isPlaying) {
           setElapsedSec(elapsed);
           setP1Stats({ ...p1StatsRef.current });
@@ -996,6 +1022,15 @@ export const App: React.FC = () => {
 
                 <button
                   type="button"
+                  className={`chip-btn ${beatClick ? 'active' : ''}`}
+                  onClick={() => setBeatClick((v) => !v)}
+                  title="Toggle audible beat click metronome"
+                >
+                  CLICK {beatClick ? 'ON' : 'OFF'}
+                </button>
+
+                <button
+                  type="button"
                   className="chip-btn upload"
                   onClick={() => fileInputRef.current?.click()}
                 >
@@ -1039,9 +1074,9 @@ export const App: React.FC = () => {
               <div className="bpm-row">
                 {(
                   [
-                    { id: 'normal', label: 'NORMAL' },
-                    { id: 'fast', label: 'FAST' },
-                    { id: 'crazy', label: 'CRAZY' }
+                    { id: 'normal', label: 'NORMAL (4B)' },
+                    { id: 'fast', label: 'FAST (2B)' },
+                    { id: 'crazy', label: 'CRAZY (1B)' }
                   ] as Array<{ id: PoseDensity; label: string }>
                 ).map((opt) => (
                   <button
@@ -1126,11 +1161,11 @@ export const App: React.FC = () => {
       <footer className="arena-footer">
         <BeatBar
           notes={notesState}
-          elapsedSec={elapsedSec}
           bpm={activeBpm}
           density={density}
-          beatPulse={beatPulse}
-          isPlaying={phase === 'playing'}
+          beatOffsetSec={beatOffsetSec}
+          isActive={phase === 'countdown' || phase === 'playing'}
+          getClock={getBeatBarClock}
         />
       </footer>
 

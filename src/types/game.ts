@@ -91,6 +91,7 @@ export interface CustomTrackInfo {
   name: string;
   durationSec: number;
   detectedBpm: number;
+  beatOffsetSec: number;
   buffer: AudioBuffer;
 }
 

@@ -808,6 +808,42 @@ body,
   margin-top: 2px;
 }
 
+.beat-callout-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.beat-dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.beat-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  transition: transform 0.06s ease;
+}
+
+.beat-dot.downbeat {
+  border: 1px solid rgba(0, 245, 255, 0.55);
+}
+
+.beat-dot.lit {
+  background: var(--gold);
+  box-shadow: 0 0 10px var(--gold);
+  transform: scale(1.3);
+}
+
+.beat-dot.downbeat.lit {
+  background: var(--cyan);
+  box-shadow: 0 0 12px var(--cyan);
+}
+
 .beat-callout-hint {
   font-size: 13px;
   color: var(--text-dim);
@@ -835,14 +871,16 @@ body,
   top: 24%;
   bottom: 24%;
   width: 1px;
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.18);
+  will-change: left;
 }
 
 .beat-tick.downbeat {
-  top: 12%;
-  bottom: 12%;
+  top: 10%;
+  bottom: 10%;
   width: 2px;
-  background: rgba(0, 245, 255, 0.35);
+  background: rgba(0, 245, 255, 0.55);
+  box-shadow: 0 0 8px rgba(0, 245, 255, 0.45);
 }
 
 .hit-zone-ring {
@@ -861,6 +899,7 @@ body,
   justify-content: center;
   padding-bottom: 3px;
   z-index: 3;
+  will-change: transform;
 }
 
 .hit-zone-ring.active {
@@ -892,16 +931,7 @@ body,
   justify-content: center;
   gap: 2px;
   z-index: 4;
-  transition: transform 0.08s linear, opacity 0.15s ease;
-}
-
-.pose-note-card.in-window {
-  transform: translate(-50%, -50%) scale(1.12);
-  z-index: 6;
-}
-
-.pose-note-card.passed {
-  opacity: 0.25;
+  will-change: left, transform, opacity;
 }
 
 .pose-note-label {

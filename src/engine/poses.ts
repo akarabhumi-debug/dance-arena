@@ -381,26 +381,28 @@ export function evaluatePose(
 export function beatsPerPoseForDensity(density: PoseDensity): number {
   switch (density) {
     case 'normal':
-      return 3;
+      return 4; // Every bar downbeat (Kick 1)
     case 'fast':
-      return 2;
+      return 2; // Every half-bar (Kick 1 & Kick 3)
     case 'crazy':
-      return 1.5;
+      return 1; // Every single beat (4-on-the-floor Kick & Snare!)
   }
 }
 
 /**
- * Generates a rhythmic sequence of dance pose beat notes synced to BPM and chosen density.
+ * Generates a 4/4 beat-locked sequence of dance pose notes synced to BPM, density, and track phase offset.
  */
 export function generateBeatChart(
   durationSec: number,
   bpm: BpmOption | number,
-  density: PoseDensity = 'fast'
+  density: PoseDensity = 'fast',
+  beatOffsetSec = 0
 ): BeatNote[] {
   const beatDur = 60 / bpm;
   const beatsPerPose = beatsPerPoseForDensity(density);
-  const startBeat = 4; // 1 bar lead-in so poses begin fast after DANCE!
-  const endTime = Math.max(10, durationSec - 1.0);
+  // Start on Beat 4 (start of Bar 2) so players see the first pose smoothly cross the BeatBar
+  const startBeat = 4;
+  const endTime = Math.max(8, durationSec - 0.6);
 
   const sequencePool: PoseId[] = [
     'hands_up',
@@ -413,7 +415,7 @@ export function generateBeatChart(
     'star_jump'
   ];
 
-  // Energetic rapid-fire pairs that feel awesome back-to-back in Fast / Crazy modes
+  // Energetic musical pairs that flow naturally on rapid 1-beat / 2-beat grids
   const comboFollowUps: Partial<Record<PoseId, PoseId[]>> = {
     left_dab: ['right_dab', 'hands_up', 'disco_right'],
     right_dab: ['left_dab', 'star_jump', 'disco_left'],
@@ -427,7 +429,7 @@ export function generateBeatChart(
   let prevPose: PoseId | null = null as PoseId | null;
   let id = 1;
 
-  while (beatIndex * beatDur <= endTime) {
+  while (beatOffsetSec + beatIndex * beatDur <= endTime) {
     let candidate: PoseId;
     const followUps: PoseId[] | undefined =
       prevPose ? comboFollowUps[prevPose] : undefined;
@@ -449,7 +451,7 @@ export function generateBeatChart(
     notes.push({
       id: id++,
       poseId: candidate,
-      hitTime: beatIndex * beatDur,
+      hitTime: beatOffsetSec + beatIndex * beatDur,
       beatIndex,
       evaluatedP1: false,
       evaluatedP2: false,

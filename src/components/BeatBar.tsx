@@ -1,60 +1,165 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { beatsPerPoseForDensity, POSE_MAP } from '../engine/poses';
 import type { BeatNote, PoseDensity } from '../types/game';
 import { PoseSilhouette } from './PoseSilhouette';
 
 interface BeatBarProps {
   notes: BeatNote[];
-  elapsedSec: number;
   bpm: number;
   density: PoseDensity;
-  beatPulse: number;
-  isPlaying: boolean;
+  beatOffsetSec: number;
+  isActive: boolean; // true during both countdown and playing for continuous beat lock!
+  getClock: () => { elapsedSec: number; beatPulse: number };
 }
 
 const HIT_ZONE_PCT = 16; // Hit target sits at 16% from left edge
+const TICK_POOL_SIZE = 22;
 
 export const BeatBar: React.FC<BeatBarProps> = ({
   notes,
-  elapsedSec,
   bpm,
   density,
-  beatPulse,
-  isPlaying
+  beatOffsetSec,
+  isActive,
+  getClock
 }) => {
+  const [featuredPoseId, setFeaturedPoseId] = useState<BeatNote['poseId'] | null>(null);
+  const [currentBeatInBar, setCurrentBeatInBar] = useState<number>(-1);
+
+  const hitRingRef = useRef<HTMLDivElement | null>(null);
+  const noteRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const tickRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const getClockRef = useRef(getClock);
+  getClockRef.current = getClock;
+
   const beatDur = 60 / bpm;
   const poseIntervalSec = beatDur * beatsPerPoseForDensity(density);
-  // Scale scroll window dynamically so cards stay crisply spaced even at 180 BPM + CRAZY
-  const lookaheadSec = Math.max(2.6, Math.min(4.8, poseIntervalSec * 5.2));
-  const hitGlowWindow = Math.min(0.32, poseIntervalSec * 0.45);
+  // Keep consistent visual spacing between cards at every BPM (100-180) and Density (Normal-Crazy)
+  const lookaheadSec = Math.max(2.4, Math.min(4.8, poseIntervalSec * 4.8));
+  const hitGlowWindow = Math.min(0.22, poseIntervalSec * 0.42);
 
-  const activeNote = notes.find(
-    (n) => Math.abs(n.hitTime - elapsedSec) < hitGlowWindow
-  );
-  const nextNote = notes.find((n) => n.hitTime >= elapsedSec - hitGlowWindow);
-  const featuredPose = nextNote ? POSE_MAP[nextNote.poseId] : null;
-
-  // Render subtle beat grid markers synced to BPM
-  const firstBeatIdx = Math.max(0, Math.floor((elapsedSec - 0.8) / beatDur));
-  const beatTicks: Array<{ idx: number; pct: number; isDownbeat: boolean }> = [];
-  for (let b = firstBeatIdx; b < firstBeatIdx + 24; b++) {
-    const dt = b * beatDur - elapsedSec;
-    const pct = HIT_ZONE_PCT + (dt / lookaheadSec) * (100 - HIT_ZONE_PCT);
-    if (pct >= 2 && pct <= 99) {
-      beatTicks.push({ idx: b, pct, isDownbeat: b % 4 === 0 });
+  useEffect(() => {
+    if (!isActive) {
+      setFeaturedPoseId(null);
+      setCurrentBeatInBar(-1);
+      return;
     }
-  }
+
+    let rafId = 0;
+    let lastPoseId: BeatNote['poseId'] | null = null;
+    let lastBeatSlot = -1;
+
+    const frame = () => {
+      rafId = requestAnimationFrame(frame);
+      const { elapsedSec, beatPulse } = getClockRef.current();
+
+      // 1. Update 4-beat bar indicator (1-2-3-4)
+      const beatFloat = (elapsedSec - beatOffsetSec) / beatDur;
+      const beatSlot = ((Math.floor(beatFloat) % 4) + 4) % 4;
+      if (beatSlot !== lastBeatSlot) {
+        lastBeatSlot = beatSlot;
+        setCurrentBeatInBar(beatSlot);
+      }
+
+      // 2. Update beat grid tick lines directly at 60fps
+      const firstBeatIdx = Math.floor((elapsedSec - beatOffsetSec - 0.6) / beatDur);
+      for (let i = 0; i < TICK_POOL_SIZE; i++) {
+        const el = tickRefs.current[i];
+        if (!el) continue;
+        const b = firstBeatIdx + i;
+        const beatTime = beatOffsetSec + b * beatDur;
+        const dt = beatTime - elapsedSec;
+        const pct = HIT_ZONE_PCT + (dt / lookaheadSec) * (100 - HIT_ZONE_PCT);
+        if (pct >= 1 && pct <= 99) {
+          el.style.display = 'block';
+          el.style.left = `${pct}%`;
+          const isDownbeat = ((b % 4) + 4) % 4 === 0;
+          el.className = isDownbeat ? 'beat-tick downbeat' : 'beat-tick';
+        } else {
+          el.style.display = 'none';
+        }
+      }
+
+      // 3. Position every pose card directly from AudioContext time at 60fps (ZERO React lag!)
+      let nextPose: BeatNote['poseId'] | null = null;
+      let anyInHitZone = false;
+
+      for (let i = 0; i < notes.length; i++) {
+        const note = notes[i];
+        const dt = note.hitTime - elapsedSec;
+
+        if (nextPose === null && dt >= -hitGlowWindow) {
+          nextPose = note.poseId;
+        }
+        if (Math.abs(dt) <= hitGlowWindow) {
+          anyInHitZone = true;
+        }
+
+        const el = noteRefs.current.get(note.id);
+        if (!el) continue;
+
+        if (dt < -0.5 || dt > lookaheadSec + 0.35) {
+          el.style.display = 'none';
+          continue;
+        }
+
+        const leftPct = HIT_ZONE_PCT + (dt / lookaheadSec) * (100 - HIT_ZONE_PCT);
+        const inWindow = Math.abs(dt) <= hitGlowWindow;
+        const passed = dt < -hitGlowWindow;
+        const scale = inWindow ? 1.12 + beatPulse * 0.06 : 1;
+
+        el.style.display = 'flex';
+        el.style.left = `${leftPct}%`;
+        el.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(3)})`;
+        el.style.opacity = passed ? '0.24' : '1';
+        el.style.zIndex = inWindow ? '6' : '4';
+      }
+
+      // 4. Pulse HIT ZONE ring strictly on every beat
+      if (hitRingRef.current) {
+        const scale = 1 + beatPulse * 0.16;
+        hitRingRef.current.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(3)})`;
+        if (anyInHitZone) {
+          hitRingRef.current.classList.add('active');
+        } else {
+          hitRingRef.current.classList.remove('active');
+        }
+      }
+
+      if (nextPose !== lastPoseId) {
+        lastPoseId = nextPose;
+        setFeaturedPoseId(nextPose);
+      }
+    };
+
+    rafId = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(rafId);
+  }, [isActive, notes, beatDur, beatOffsetSec, lookaheadSec, hitGlowWindow]);
+
+  const featuredPose = featuredPoseId ? POSE_MAP[featuredPoseId] : null;
 
   return (
     <div className="beat-bar-shell" aria-label="Upcoming dance poses beat bar">
-      {/* Left Current Pose Callout */}
+      {/* Left Current Pose Callout + 1-2-3-4 Live Beat Dots */}
       <div className="beat-callout">
-        <span className="beat-callout-label">NEXT POSE</span>
+        <div className="beat-callout-top">
+          <span className="beat-callout-label">NEXT POSE</span>
+          <div className="beat-dots" aria-hidden="true">
+            {[0, 1, 2, 3].map((dot) => (
+              <span
+                key={dot}
+                className={`beat-dot ${dot === 0 ? 'downbeat' : ''} ${
+                  isActive && currentBeatInBar === dot ? 'lit' : ''
+                }`}
+              />
+            ))}
+          </div>
+        </div>
         <span
           className="beat-callout-name"
           style={{ color: featuredPose?.accentColor ?? '#00f5ff' }}
         >
-          {featuredPose ? featuredPose.name : isPlaying ? 'FINALE!' : 'READY'}
+          {featuredPose ? featuredPose.name : isActive ? 'FINALE!' : 'READY'}
         </span>
         <span className="beat-callout-hint">
           {featuredPose ? featuredPose.tagline : 'Strike on the beat!'}
@@ -66,60 +171,59 @@ export const BeatBar: React.FC<BeatBarProps> = ({
         {/* Horizontal neon rail */}
         <div className="beat-rail" />
 
-        {/* Pulsing BPM tick marks */}
-        {isPlaying &&
-          beatTicks.map((tick) => (
-            <div
-              key={tick.idx}
-              className={`beat-tick ${tick.isDownbeat ? 'downbeat' : ''}`}
-              style={{ left: `${tick.pct}%` }}
-            />
-          ))}
+        {/* 60fps BPM tick marks pool */}
+        {Array.from({ length: TICK_POOL_SIZE }).map((_, idx) => (
+          <div
+            key={idx}
+            ref={(el) => {
+              tickRefs.current[idx] = el;
+            }}
+            className="beat-tick"
+            style={{ display: 'none' }}
+          />
+        ))}
 
         {/* Target HIT ZONE ring */}
         <div
-          className={`hit-zone-ring ${activeNote ? 'active' : ''}`}
+          ref={hitRingRef}
+          className="hit-zone-ring"
           style={{
             left: `${HIT_ZONE_PCT}%`,
-            transform: `translate(-50%, -50%) scale(${1 + beatPulse * 0.14})`
+            transform: 'translate(-50%, -50%)'
           }}
         >
           <span className="hit-zone-label">HIT</span>
         </div>
 
-        {/* Scrolling Pose Cards */}
-        {notes.map((note) => {
-          const dt = note.hitTime - elapsedSec;
-          if (dt < -0.55 || dt > lookaheadSec + 0.35) return null;
+        {/* Scrolling Pose Cards (positioned directly via 60fps RAF) */}
+        {isActive &&
+          notes.map((note) => {
+            const pose = POSE_MAP[note.poseId];
+            return (
+              <div
+                key={note.id}
+                ref={(el) => {
+                  if (el) noteRefs.current.set(note.id, el);
+                  else noteRefs.current.delete(note.id);
+                }}
+                className="pose-note-card"
+                style={{
+                  display: 'none',
+                  borderColor: pose.accentColor,
+                  boxShadow: `0 0 14px ${pose.accentColor}66`
+                }}
+              >
+                <PoseSilhouette poseId={note.poseId} color={pose.accentColor} size={46} />
+                <span className="pose-note-label" style={{ color: pose.accentColor }}>
+                  {pose.shortName}
+                </span>
+              </div>
+            );
+          })}
 
-          const leftPct = HIT_ZONE_PCT + (dt / lookaheadSec) * (100 - HIT_ZONE_PCT);
-          const pose = POSE_MAP[note.poseId];
-          const inWindow = Math.abs(dt) <= hitGlowWindow;
-          const passed = dt < -hitGlowWindow;
-
-          return (
-            <div
-              key={note.id}
-              className={`pose-note-card ${inWindow ? 'in-window' : ''} ${passed ? 'passed' : ''}`}
-              style={{
-                left: `${leftPct}%`,
-                borderColor: pose.accentColor,
-                boxShadow: inWindow
-                  ? `0 0 24px ${pose.accentColor}, inset 0 0 14px ${pose.accentColor}55`
-                  : `0 0 10px ${pose.accentColor}55`
-              }}
-            >
-              <PoseSilhouette poseId={note.poseId} color={pose.accentColor} size={46} />
-              <span className="pose-note-label" style={{ color: pose.accentColor }}>
-                {pose.shortName}
-              </span>
-            </div>
-          );
-        })}
-
-        {!isPlaying && (
+        {!isActive && (
           <div className="beat-idle-banner">
-            MATCH UPCOMING SILHOUETTES WHEN THEY REACH THE HIT ZONE!
+            MATCH UPCOMING SILHOUETTES RIGHT WHEN THEY HIT THE BEAT ZONE!
           </div>
         )}
       </div>

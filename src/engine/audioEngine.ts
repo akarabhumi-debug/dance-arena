@@ -22,56 +22,102 @@ function midiToFreq(midi: number): number {
 }
 
 /**
- * Estimates BPM from a decoded AudioBuffer using low-band energy onset autocorrelation.
+ * Analyzes a decoded AudioBuffer to estimate both its BPM and exact first-beat phase offset (beatOffsetSec).
+ * Emphasizes low-frequency kick/snare transients via a fast one-pole lowpass before onset flux calculation.
  */
-function estimateBpmFromBuffer(buffer: AudioBuffer): number {
+function analyzeTrackBeatGrid(buffer: AudioBuffer): { bpm: number; beatOffsetSec: number } {
   const sampleRate = buffer.sampleRate;
-  const channel = buffer.getChannelData(0);
-  // Analyze up to first 45 seconds for speed
-  const maxSamples = Math.min(channel.length, sampleRate * 45);
-  const hop = 1024;
+  const ch0 = buffer.getChannelData(0);
+  const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+  // Analyze up to first 60 seconds for accuracy & speed
+  const maxSamples = Math.min(ch0.length, sampleRate * 60);
+  const hop = 512;
   const frameCount = Math.floor(maxSamples / hop);
-  if (frameCount < 64) return 120;
+  if (frameCount < 100) return { bpm: 120, beatOffsetSec: 0 };
+
+  // Low-pass filter (~220Hz) to isolate kick drum & bass transients
+  const rc = 1 / (2 * Math.PI * 220);
+  const dt = 1 / sampleRate;
+  const alpha = dt / (rc + dt);
+  let lp = 0;
 
   const energies = new Float32Array(frameCount);
   for (let i = 0; i < frameCount; i++) {
     let sum = 0;
     const offset = i * hop;
     for (let j = 0; j < hop; j++) {
-      const s = channel[offset + j];
-      sum += s * s;
+      const raw = ch1 ? 0.5 * (ch0[offset + j] + ch1[offset + j]) : ch0[offset + j];
+      lp += alpha * (raw - lp);
+      sum += lp * lp;
     }
     energies[i] = Math.sqrt(sum / hop);
   }
 
-  // Onset strength (positive first difference)
+  // Half-wave rectified onset flux
   const onset = new Float32Array(frameCount);
+  let maxOnset = 1e-6;
   for (let i = 1; i < frameCount; i++) {
-    onset[i] = Math.max(0, energies[i] - energies[i - 1]);
+    const diff = Math.max(0, energies[i] - energies[i - 1]);
+    onset[i] = diff;
+    if (diff > maxOnset) maxOnset = diff;
+  }
+  for (let i = 0; i < frameCount; i++) {
+    onset[i] /= maxOnset;
   }
 
   const fps = sampleRate / hop;
-  const minBpm = 85;
-  const maxBpm = 195;
+  const minBpm = 90;
+  const maxBpm = 185;
   const minLag = Math.floor((60 / maxBpm) * fps);
   const maxLag = Math.ceil((60 / minBpm) * fps);
 
   let bestLag = Math.round((60 / 120) * fps);
-  let bestCorr = -1;
+  let bestScore = -1;
 
   for (let lag = minLag; lag <= maxLag; lag++) {
     let corr = 0;
     for (let i = 0; i < frameCount - lag; i++) {
       corr += onset[i] * onset[i + lag];
     }
-    if (corr > bestCorr) {
-      bestCorr = corr;
+    // Gentle Gaussian tempo prior around 128 BPM to avoid half-tempo octave errors
+    const candidateBpm = (60 * fps) / lag;
+    const prior = Math.exp(-0.5 * Math.pow((candidateBpm - 128) / 42, 2));
+    const score = corr * (0.72 + 0.28 * prior);
+    if (score > bestScore) {
+      bestScore = score;
       bestLag = lag;
     }
   }
 
-  const estimated = Math.round((60 * fps) / bestLag);
-  return Math.max(85, Math.min(195, estimated));
+  const bpm = Math.max(minBpm, Math.min(maxBpm, Math.round((60 * fps) / bestLag)));
+  const beatDurSec = 60 / bpm;
+
+  // Estimate exact beat phase offset in [0, beatDurSec) by maximizing onset energy on beat grid ticks
+  const phaseSteps = 48;
+  let bestPhase = 0;
+  let bestPhaseEnergy = -1;
+  const totalSec = frameCount / fps;
+
+  for (let p = 0; p < phaseSteps; p++) {
+    const phaseSec = (p / phaseSteps) * beatDurSec;
+    let energySum = 0;
+    for (let t = phaseSec; t < totalSec; t += beatDurSec) {
+      const idx = Math.round(t * fps);
+      if (idx >= 1 && idx < frameCount - 1) {
+        // 3-frame window around grid tick for crisp transient capture
+        energySum += onset[idx] + 0.5 * onset[idx - 1] + 0.5 * onset[idx + 1];
+      }
+    }
+    if (energySum > bestPhaseEnergy) {
+      bestPhaseEnergy = energySum;
+      bestPhase = phaseSec;
+    }
+  }
+
+  return {
+    bpm,
+    beatOffsetSec: Math.round(bestPhase * 1000) / 1000
+  };
 }
 
 export class DanceAudioEngine {
@@ -84,28 +130,32 @@ export class DanceAudioEngine {
 
   private isPlaying = false;
   private bpm: number = 120;
+  private beatOffsetSec = 0;
+  private syncOffsetSec = 0; // User-configurable latency offset (e.g., Bluetooth headphones)
   private startTimeCtx = 0;
-  private nextStepTime = 0;
   private currentStep = 0;
   private schedulerTimer: number | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   private customSource: AudioBufferSourceNode | null = null;
   private muted = false;
+  private beatClickEnabled = false;
 
   public ensureContext(): AudioContext {
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.85;
+      this.masterGain.gain.value = this.muted ? 0 : 0.88;
 
       this.musicGain = this.ctx.createGain();
-      this.musicGain.gain.value = 0.72;
+      this.musicGain.gain.value = 0.74;
 
       this.sfxGain = this.ctx.createGain();
-      this.sfxGain.gain.value = 0.9;
+      this.sfxGain.gain.value = 0.92;
 
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 128;
@@ -138,8 +188,16 @@ export class DanceAudioEngine {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.85, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.88, this.ctx.currentTime, 0.02);
     }
+  }
+
+  public setBeatClick(enabled: boolean): void {
+    this.beatClickEnabled = enabled;
+  }
+
+  public setSyncOffsetMs(ms: number): void {
+    this.syncOffsetSec = Math.max(-0.25, Math.min(0.25, ms / 1000));
   }
 
   public isMuted(): boolean {
@@ -150,21 +208,74 @@ export class DanceAudioEngine {
     const ctx = this.ensureContext();
     const arrayBuffer = await file.arrayBuffer();
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-    const detectedBpm = estimateBpmFromBuffer(audioBuffer);
+    const { bpm, beatOffsetSec } = analyzeTrackBeatGrid(audioBuffer);
     return {
       name: file.name.replace(/\.[^/.]+$/, ''),
       durationSec: audioBuffer.duration,
-      detectedBpm,
+      detectedBpm: bpm,
+      beatOffsetSec,
       buffer: audioBuffer
     };
   }
 
+  /**
+   * Starts music immediately (used for lobby preview).
+   */
   public startTrack(bpm: number, customTrack?: CustomTrackInfo | null): void {
+    this.startScheduledTrack(bpm, customTrack, 0);
+  }
+
+  /**
+   * Starts a BPM-locked battle with a sample-accurate AudioContext count-in!
+   * Schedules 3 - 2 - 1 - DANCE! right on the exact beat grid leading seamlessly into Beat 0.
+   * Returns the count-in duration in seconds so the UI can mirror exact beat countdown numbers.
+   */
+  public startBattleWithCountIn(
+    bpm: number,
+    customTrack?: CustomTrackInfo | null
+  ): { countInSec: number; beatsPerCount: number; beatDur: number } {
+    const beatDur = 60 / bpm;
+    // At >=155 BPM use 2 beats per countdown number so 3-2-1-DANCE! feels natural and never rushed
+    const beatsPerCount = bpm >= 155 ? 2 : 1;
+    const countInBeats = 4 * beatsPerCount;
+    const countInSec = countInBeats * beatDur;
+
+    this.startScheduledTrack(bpm, customTrack, countInSec);
+
+    // Schedule sample-accurate countdown tones + subtle count-in clicks on AudioContext clock
+    const ctx = this.ensureContext();
+    const musicStart = this.startTimeCtx;
+    const countStart = musicStart - countInSec;
+
+    for (let b = 0; b < countInBeats; b++) {
+      const t = countStart + b * beatDur;
+      const isStepTick = b % beatsPerCount === 0;
+      if (isStepTick) {
+        const idx = b / beatsPerCount; // 0->3, 1->2, 2->1, 3->DANCE!
+        const step = (3 - idx) as 3 | 2 | 1 | 0;
+        this.scheduleCountdownBeepAt(step, t);
+      } else {
+        this.playCountInTick(t);
+      }
+    }
+
+    return { countInSec, beatsPerCount, beatDur };
+  }
+
+  private startScheduledTrack(
+    bpm: number,
+    customTrack: CustomTrackInfo | null | undefined,
+    delaySec: number
+  ): void {
     this.stop();
     const ctx = this.ensureContext();
     this.bpm = bpm;
+    this.beatOffsetSec = customTrack ? customTrack.beatOffsetSec : 0;
     this.isPlaying = true;
-    this.startTimeCtx = ctx.currentTime + 0.05;
+
+    // Give AudioContext 80ms headroom so initial beats never schedule in the past
+    const leadHeadroom = 0.08;
+    this.startTimeCtx = ctx.currentTime + leadHeadroom + delaySec;
 
     if (customTrack && this.musicGain) {
       const source = ctx.createBufferSource();
@@ -172,10 +283,13 @@ export class DanceAudioEngine {
       source.connect(this.musicGain);
       source.start(this.startTimeCtx);
       this.customSource = source;
+
+      // Optional beat click layer for custom MP3 tracks synced to detected beatOffsetSec
+      this.currentStep = 0;
+      this.schedulerTimer = window.setInterval(() => this.scheduleCustomTrackClicks(), 25);
     } else {
       this.currentStep = 0;
-      this.nextStepTime = this.startTimeCtx;
-      this.schedulerTimer = window.setInterval(() => this.scheduleSynthLoop(), 25);
+      this.schedulerTimer = window.setInterval(() => this.scheduleSynthLoop(), 20);
     }
   }
 
@@ -196,16 +310,31 @@ export class DanceAudioEngine {
     }
   }
 
-  public getElapsedSec(): number {
-    if (!this.isPlaying || !this.ctx) return 0;
-    return Math.max(0, this.ctx.currentTime - this.startTimeCtx);
+  private getOutputLatencySec(): number {
+    if (!this.ctx) return 0;
+    const raw = (this.ctx.baseLatency || 0) + ((this.ctx as AudioContext & { outputLatency?: number }).outputLatency || 0);
+    return Math.max(0, Math.min(0.25, raw));
   }
 
+  /**
+   * Returns exact elapsed seconds relative to Beat 0 of the track (negative during count-in),
+   * compensated for AudioContext output latency and optional user sync offset.
+   */
+  public getElapsedSec(): number {
+    if (!this.isPlaying || !this.ctx) return 0;
+    return this.ctx.currentTime - this.startTimeCtx - this.getOutputLatencySec() - this.syncOffsetSec;
+  }
+
+  /**
+   * Returns 0..1 beat pulse strictly locked to every integer beat of the active BPM and beatOffsetSec.
+   */
   public getBeatPulse(): number {
     if (!this.isPlaying) return 0;
-    const elapsed = this.getElapsedSec();
-    const beatPos = (elapsed * (this.bpm / 60)) % 1;
-    return Math.pow(Math.max(0, 1 - beatPos * 2.6), 2);
+    const elapsed = this.getElapsedSec() - this.beatOffsetSec;
+    const beatDur = 60 / this.bpm;
+    const rawPhase = (elapsed / beatDur) % 1;
+    const beatPos = rawPhase < 0 ? rawPhase + 1 : rawPhase;
+    return Math.pow(Math.max(0, 1 - beatPos * 3.0), 2);
   }
 
   public getVisualizerBars(count = 24): number[] {
@@ -222,14 +351,33 @@ export class DanceAudioEngine {
     return bars;
   }
 
+  private scheduleCustomTrackClicks(): void {
+    if (!this.isPlaying || !this.ctx) return;
+    if (!this.beatClickEnabled) return;
+    const beatDur = 60 / this.bpm;
+    const lookahead = 0.14;
+    while (true) {
+      const beatTime = this.startTimeCtx + this.beatOffsetSec + this.currentStep * beatDur;
+      if (beatTime >= this.ctx.currentTime + lookahead) break;
+      if (beatTime >= this.ctx.currentTime - 0.02) {
+        this.playMetronomeClick(beatTime, this.currentStep % 4 === 0);
+      }
+      this.currentStep++;
+    }
+  }
+
   private scheduleSynthLoop(): void {
     if (!this.isPlaying || !this.ctx || !this.musicGain) return;
-    const stepDur = 60 / this.bpm / 4; // 16th-note resolution
+    const stepDur = 60 / this.bpm / 4; // Exact 16th-note grid
     const lookahead = 0.14;
 
-    while (this.nextStepTime < this.ctx.currentTime + lookahead) {
-      this.triggerSynthStep(this.currentStep, this.nextStepTime, stepDur);
-      this.nextStepTime += stepDur;
+    // Always compute step time directly from startTimeCtx + step * stepDur for ZERO cumulative drift!
+    while (true) {
+      const stepTime = this.startTimeCtx + this.currentStep * stepDur;
+      if (stepTime >= this.ctx.currentTime + lookahead) break;
+      if (stepTime >= this.ctx.currentTime - 0.02) {
+        this.triggerSynthStep(this.currentStep, stepTime, stepDur);
+      }
       this.currentStep++;
     }
   }
@@ -252,97 +400,94 @@ export class DanceAudioEngine {
     const bassSeq = BASS_PROGRESSIONS[bpmKey];
     const arpSeq = ARP_NOTES[bpmKey];
 
-    // 1. Four-on-the-floor punchy EDM kick (steps 0, 4, 8, 12) + rave syncopation
-    if (
-      stepInBar % 4 === 0 ||
-      (barIndex === 3 && stepInBar === 14) ||
-      (this.bpm >= 160 && barIndex % 2 === 1 && stepInBar === 10)
-    ) {
-      this.playKick(time);
+    // 1. Rock-solid 4-on-the-floor EDM kick strictly on every integer beat (steps 0, 4, 8, 12)
+    if (stepInBar % 4 === 0) {
+      this.playKick(time, stepInBar === 0 ? 1.05 : 0.92);
+      if (this.beatClickEnabled) {
+        this.playMetronomeClick(time, stepInBar === 0);
+      }
     }
 
-    // 2. Crisp synth snare + clap on beats 2 & 4 (steps 4, 12) + hype fill at 180 BPM
-    if (
-      stepInBar === 4 ||
-      stepInBar === 12 ||
-      (this.bpm >= 180 && barIndex === 3 && stepInBar === 15)
-    ) {
+    // 2. Crisp synth snare + clap strictly on beats 2 & 4 (steps 4, 12)
+    if (stepInBar === 4 || stepInBar === 12) {
       this.playSnare(time);
     }
 
-    // 3. Hi-hat groove (offbeats open, 16ths closed)
-    if (stepInBar % 2 === 0) {
-      this.playHiHat(time, stepInBar % 4 === 2);
-    } else if (this.bpm >= 120) {
-      this.playHiHat(time, false, this.bpm >= 160 ? 0.12 : 0.08);
+    // 3. Hi-hat groove (offbeats open on 2, 6, 10, 14; crisp closed 16ths for drive)
+    if (stepInBar % 4 === 2) {
+      this.playHiHat(time, true, 0.18);
+    } else if (stepInBar % 2 === 0) {
+      this.playHiHat(time, false, 0.11);
+    } else if (this.bpm >= 140) {
+      this.playHiHat(time, false, 0.07);
     }
 
-    // 4. Driving synthwave bassline on 8th notes
+    // 4. Driving synthwave bassline on 8th notes (accented on beats)
     if (stepInBar % 2 === 0) {
       const noteIdx = barIndex * 4 + Math.floor(stepInBar / 4);
       const midi = bassSeq[noteIdx % bassSeq.length];
       const octaveBump = stepInBar % 4 === 2 ? 12 : 0;
-      this.playBass(time, midiToFreq(midi + octaveBump), stepDur * 1.75);
+      this.playBass(time, midiToFreq(midi + octaveBump), stepDur * 1.65);
     }
 
-    // 5. Neon arcade arpeggio lead (16th-note overdrive on 160/180 BPM!)
-    if (
-      this.bpm >= 160 ||
-      stepInBar % 2 === 0 ||
-      (barIndex % 2 === 1 && stepInBar === 15)
-    ) {
+    // 5. Downbeat synth chord stab on Beat 1 & Beat 3 (steps 0, 8) so 4/4 phrase is unmistakable
+    if (stepInBar === 0 || stepInBar === 8) {
+      const rootMidi = bassSeq[(barIndex * 4) % bassSeq.length] + 12;
+      this.playChordStab(time, [rootMidi, rootMidi + 7, rootMidi + 12], stepDur * 2.2);
+    }
+
+    // 6. Neon arcade arpeggio lead
+    if (this.bpm >= 160 || stepInBar % 2 === 0) {
       const arpMidi = arpSeq[(barIndex * 4 + stepInBar) % arpSeq.length];
-      this.playArp(time, midiToFreq(arpMidi), stepDur * (this.bpm >= 160 ? 0.95 : 1.2));
+      this.playArp(time, midiToFreq(arpMidi), stepDur * (this.bpm >= 160 ? 0.9 : 1.15));
     }
   }
 
-  private playKick(time: number): void {
+  private playKick(time: number, gainScale = 1.0): void {
     if (!this.ctx || !this.musicGain) return;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(155, time);
-    osc.frequency.exponentialRampToValueAtTime(42, time + 0.11);
+    osc.frequency.setValueAtTime(165, time);
+    osc.frequency.exponentialRampToValueAtTime(42, time + 0.095);
 
-    gain.gain.setValueAtTime(0.95, time);
-    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.24);
+    gain.gain.setValueAtTime(0.95 * gainScale, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.22);
 
     osc.connect(gain);
     gain.connect(this.musicGain);
     osc.start(time);
-    osc.stop(time + 0.25);
+    osc.stop(time + 0.23);
   }
 
   private playSnare(time: number): void {
     if (!this.ctx || !this.musicGain || !this.noiseBuffer) return;
 
-    // Noise burst
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'highpass';
-    filter.frequency.setValueAtTime(1200, time);
+    filter.frequency.setValueAtTime(1350, time);
     const nGain = this.ctx.createGain();
-    nGain.gain.setValueAtTime(0.45, time);
-    nGain.gain.exponentialRampToValueAtTime(0.001, time + 0.16);
+    nGain.gain.setValueAtTime(0.46, time);
+    nGain.gain.exponentialRampToValueAtTime(0.001, time + 0.14);
     noise.connect(filter);
     filter.connect(nGain);
     nGain.connect(this.musicGain);
     noise.start(time);
-    noise.stop(time + 0.17);
+    noise.stop(time + 0.15);
 
-    // Snare body snap
     const osc = this.ctx.createOscillator();
     const oGain = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(210, time);
-    osc.frequency.exponentialRampToValueAtTime(100, time + 0.08);
-    oGain.gain.setValueAtTime(0.32, time);
-    oGain.gain.exponentialRampToValueAtTime(0.001, time + 0.1);
+    osc.frequency.setValueAtTime(220, time);
+    osc.frequency.exponentialRampToValueAtTime(105, time + 0.07);
+    oGain.gain.setValueAtTime(0.34, time);
+    oGain.gain.exponentialRampToValueAtTime(0.001, time + 0.09);
     osc.connect(oGain);
     oGain.connect(this.musicGain);
     osc.start(time);
-    osc.stop(time + 0.11);
+    osc.stop(time + 0.1);
   }
 
   private playHiHat(time: number, open: boolean, volume = 0.16): void {
@@ -351,11 +496,11 @@ export class DanceAudioEngine {
     noise.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'highpass';
-    filter.frequency.setValueAtTime(open ? 6500 : 8500, time);
+    filter.frequency.setValueAtTime(open ? 6800 : 8800, time);
 
     const gain = this.ctx.createGain();
-    const dur = open ? 0.13 : 0.045;
-    gain.gain.setValueAtTime(open ? volume * 1.2 : volume, time);
+    const dur = open ? 0.11 : 0.04;
+    gain.gain.setValueAtTime(volume, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
 
     noise.connect(filter);
@@ -375,11 +520,11 @@ export class DanceAudioEngine {
     osc.frequency.setValueAtTime(freq, time);
 
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(920, time);
-    filter.frequency.exponentialRampToValueAtTime(240, time + dur);
-    filter.Q.value = 3.5;
+    filter.frequency.setValueAtTime(900, time);
+    filter.frequency.exponentialRampToValueAtTime(220, time + dur);
+    filter.Q.value = 3.2;
 
-    gain.gain.setValueAtTime(0.28, time);
+    gain.gain.setValueAtTime(0.26, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
 
     osc.connect(filter);
@@ -387,6 +532,30 @@ export class DanceAudioEngine {
     gain.connect(this.musicGain);
     osc.start(time);
     osc.stop(time + dur + 0.01);
+  }
+
+  private playChordStab(time: number, midis: number[], dur: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    for (const midi of midis) {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(midiToFreq(midi), time);
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1900, time);
+      filter.frequency.exponentialRampToValueAtTime(480, time + dur);
+
+      gain.gain.setValueAtTime(0.055, time);
+      gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.musicGain);
+      osc.start(time);
+      osc.stop(time + dur + 0.01);
+    }
   }
 
   private playArp(time: number, freq: number, dur: number): void {
@@ -398,10 +567,10 @@ export class DanceAudioEngine {
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(2600, time);
-    filter.frequency.exponentialRampToValueAtTime(900, time + dur);
+    filter.frequency.setValueAtTime(2500, time);
+    filter.frequency.exponentialRampToValueAtTime(850, time + dur);
 
-    gain.gain.setValueAtTime(0.075, time);
+    gain.gain.setValueAtTime(0.068, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
 
     osc.connect(filter);
@@ -411,43 +580,66 @@ export class DanceAudioEngine {
     osc.stop(time + dur + 0.01);
   }
 
-  // ---- Arcade SFX ----
+  private playMetronomeClick(time: number, accent: boolean): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(accent ? 1560 : 1040, time);
+    gain.gain.setValueAtTime(accent ? 0.24 : 0.14, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.035);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(time);
+    osc.stop(time + 0.04);
+  }
 
-  public playCountdownBeep(step: 3 | 2 | 1 | 0): void {
-    const ctx = this.ensureContext();
-    if (!this.sfxGain) return;
-    const now = ctx.currentTime;
+  private playCountInTick(time: number): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(980, time);
+    gain.gain.setValueAtTime(0.11, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.04);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(time);
+    osc.stop(time + 0.045);
+  }
 
+  private scheduleCountdownBeepAt(step: 3 | 2 | 1 | 0, time: number): void {
+    if (!this.ctx || !this.sfxGain) return;
     if (step === 0) {
-      // "DANCE!" chord burst
       [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
         osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(freq, now + idx * 0.025);
-        gain.gain.setValueAtTime(0.14, now + idx * 0.025);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+        osc.frequency.setValueAtTime(freq, time + idx * 0.015);
+        gain.gain.setValueAtTime(0.13, time + idx * 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + 0.34);
         osc.connect(gain);
         gain.connect(this.sfxGain!);
-        osc.start(now + idx * 0.025);
-        osc.stop(now + 0.5);
+        osc.start(time + idx * 0.015);
+        osc.stop(time + 0.36);
       });
       return;
     }
 
     const freq = step === 3 ? 440 : step === 2 ? 523.25 : 659.25;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 1.03, now + 0.14);
-    gain.gain.setValueAtTime(0.28, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.frequency.setValueAtTime(freq, time);
+    gain.gain.setValueAtTime(0.26, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.14);
     osc.connect(gain);
     gain.connect(this.sfxGain);
-    osc.start(now);
-    osc.stop(now + 0.2);
+    osc.start(time);
+    osc.stop(time + 0.16);
   }
+
+  // ---- Arcade SFX ----
 
   public playHitSfx(grade: HitGrade, combo: number): void {
     const ctx = this.ensureContext();
@@ -460,38 +652,38 @@ export class DanceAudioEngine {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(base * pitchBoost, now + idx * 0.045);
-        gain.gain.setValueAtTime(0.18, now + idx * 0.045);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22 + idx * 0.045);
+        osc.frequency.setValueAtTime(base * pitchBoost, now + idx * 0.035);
+        gain.gain.setValueAtTime(0.18, now + idx * 0.035);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18 + idx * 0.035);
         osc.connect(gain);
         gain.connect(this.sfxGain!);
-        osc.start(now + idx * 0.045);
-        osc.stop(now + 0.28);
+        osc.start(now + idx * 0.035);
+        osc.stop(now + 0.24);
       });
     } else if (grade === 'GOOD') {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(620, now);
-      osc.frequency.exponentialRampToValueAtTime(760, now + 0.1);
+      osc.frequency.exponentialRampToValueAtTime(760, now + 0.08);
       gain.gain.setValueAtTime(0.14, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
       osc.connect(gain);
       gain.connect(this.sfxGain);
       osc.start(now);
-      osc.stop(now + 0.15);
+      osc.stop(now + 0.13);
     } else {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(165, now);
-      osc.frequency.exponentialRampToValueAtTime(95, now + 0.16);
+      osc.frequency.exponentialRampToValueAtTime(95, now + 0.14);
       gain.gain.setValueAtTime(0.1, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
       osc.connect(gain);
       gain.connect(this.sfxGain);
       osc.start(now);
-      osc.stop(now + 0.19);
+      osc.stop(now + 0.17);
     }
   }
 
